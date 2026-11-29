@@ -1,6 +1,8 @@
 // Quotation Items — the catalog Quote Managers price from. Brands (groups)
-// on the left, each with its categories; categories are shared, so the
-// category filter shows matching items from every brand. An item is
+// on the left, each with the categories added to it. Categories are one
+// shared list, but a brand only shows the ones added to it ("Add category"
+// picks from the shared list or creates one, for that brand only). With no
+// brand selected, the category filter shows that category across brands. An item is
 // identified by brand + model no (rules in catalogShared.jsx). Items from
 // before brands existed show in red until sorted on the Clean-up screen.
 // Built for large catalogs: server-side search + pagination, bulk delete,
@@ -13,11 +15,12 @@ import {
 import { useApp } from '../../context/AppContext';
 import {
   fetchQuoteGroups, fetchQuoteCategories, fetchQuoteCatalogSummary, createQuoteGroup, renameQuoteGroup, deleteQuoteGroup,
-  createQuoteCategory, fetchQuoteItems, createQuoteItem, updateQuoteItem, deleteQuoteItems, importQuoteItems
+  createQuoteCategory, linkQuoteGroupCategory, unlinkQuoteGroupCategory, fetchQuoteItems, createQuoteItem, updateQuoteItem,
+  deleteQuoteItems, importQuoteItems
 } from '../../services/quoteApiService';
 import { parseItemsWorkbook, validateItemRow, downloadItemsTemplate, exportItemsWorkbook } from '../../utils/quoteItemsExcel';
-import { formatINR } from './quoteShared';
-import { Modal, NewNameField, CategoryOptions, suggestFromMake } from './catalogShared';
+import { formatINR, HSN_REQUIRED } from './quoteShared';
+import { Modal, NewNameField, CategoryOptions, CategoryPicker, AddCategoryDialog, suggestFromMake } from './catalogShared';
 import { QuoteItemsCleanup } from './QuoteItemsCleanup';
 
 const PAGE_SIZE = 50;
@@ -35,8 +38,8 @@ const Missing = ({ children = 'Missing' }) => (
 );
 
 // ---- Add / edit item ----
-// Brand → Category (that brand's own first, or reuse a shared one) → Model No.
-// "+ New" for brand or category opens the check-first field.
+// Brand → Category (that brand's own; "+ Add category to <brand>" picks from
+// the shared list or creates one) → Model No.
 const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategories, defaultGroupId, defaultCategoryId, onClose, onSaved, onMetaChanged, showToast }) => {
   const isEdit = Boolean(item?.id);
   const [groups, setGroups] = useState(initialGroups);
@@ -62,7 +65,19 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
   const suggestion = useMemo(() => suggestFromMake(form.remark, groups, group?.name), [form.remark, groups, group]);
   const wasUnsorted = isEdit && item.needs_fix;
 
-  const pickGroup = (g) => { setForm((f) => ({ ...f, group_id: g.id })); setCreating(null); setError(''); };
+  // Switching from one brand to another drops a category the new brand
+  // doesn't have, so it is never added to that brand by accident. Coming
+  // from no brand (an old item, or the "All brands" filter) keeps it; the
+  // hint below says it will be added.
+  const changeGroup = (id) => {
+    setForm((f) => {
+      const next = groups.find((g) => g.id === id);
+      const keep = !f.group_id || !f.category_id || next?.categories.some((c) => c.id === f.category_id);
+      return { ...f, group_id: id, category_id: keep ? f.category_id : '' };
+    });
+    setError('');
+  };
+  const pickGroup = (g) => { changeGroup(g.id); setCreating(null); };
   const pickCategory = (c) => { setForm((f) => ({ ...f, category_id: c.id })); setCreating(null); setError(''); };
   const createGroup = async (name) => {
     const created = await createQuoteGroup(name);
@@ -71,15 +86,23 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
     onMetaChanged();
     showToast(`Brand “${created.name}” created`, 'success');
   };
+  const addToBrand = (c) => setGroups((list) => list.map((g) => (g.id === form.group_id
+    ? { ...g, categories: [...g.categories, { id: c.id, name: c.name, item_count: 0 }].sort((a, b) => a.name.localeCompare(b.name)) }
+    : g)));
+  const linkCategory = async (c) => {
+    await linkQuoteGroupCategory(form.group_id, c.id);
+    addToBrand(c);
+    pickCategory(c);
+    onMetaChanged();
+    showToast(`“${c.name}” added to ${group.name}`, 'success');
+  };
   const createCategory = async (name) => {
-    const created = await createQuoteCategory(name, form.group_id || undefined);
+    const created = await createQuoteCategory(name, form.group_id);
     setCategories((list) => [...list, created].sort((a, b) => a.name.localeCompare(b.name)));
-    if (form.group_id) {
-      setGroups((list) => list.map((g) => (g.id === form.group_id ? { ...g, categories: [...g.categories, { id: created.id, name: created.name, item_count: 0 }] } : g)));
-    }
+    addToBrand(created);
     pickCategory(created);
     onMetaChanged();
-    showToast(`Category “${created.name}” created`, 'success');
+    showToast(`Category “${created.name}” created in ${group.name}`, 'success');
   };
 
   const save = async (andNew) => {
@@ -87,7 +110,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
     if (!form.category_id) return setError('Choose a category');
     if (!form.model_no.trim()) return setError('Model No is required');
     if (!form.model_name.trim()) return setError('Description is required');
-    if (!form.hsn_code.trim()) return setError('HSN/SAC code is required (HSN for products, SAC for services)');
+    if (HSN_REQUIRED && !form.hsn_code.trim()) return setError('HSN/SAC code is required (HSN for products, SAC for services)');
     if (form.price === '' || !(Number(form.price) >= 0)) return setError('Enter a valid price');
     setBusy(true);
     try {
@@ -111,8 +134,8 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
 
   const input = 'w-full px-3 py-2 border border-[#E4E7EC] rounded-lg text-sm text-[#172033] outline-none focus:border-[#004898] focus:ring-2 focus:ring-[#004898]/10';
   const bad = (empty) => (wasUnsorted && empty ? '!border-[#FDA29B] !bg-[#FEF3F2]' : '');
-  const pickerSelect = (value, onChange, children, placeholder, empty, autoFocus) => (
-    <select value={value} onChange={onChange} autoFocus={autoFocus} className={`${input} font-semibold ${bad(empty)}`}>
+  const pickerSelect = (value, onChange, children, placeholder, empty, autoFocus, disabled) => (
+    <select value={value} onChange={onChange} autoFocus={autoFocus} disabled={disabled} className={`${input} font-semibold disabled:bg-[#F8FAFC] disabled:text-[#98A2B3] ${bad(empty)}`}>
       <option value="">{placeholder}</option>
       {children}
     </select>
@@ -124,7 +147,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
         {wasUnsorted && (
           <p className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] p-3 text-xs text-[#B42318] flex gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>This item is missing details the catalog now requires. Fill in the boxes marked red: <b>Brand</b>, <b>Category</b>, <b>Model No</b> and <b>HSN / SAC</b>.</span>
+            <span>This item is missing details the catalog now requires. Fill in the boxes marked red: <b>Brand</b>, <b>Category</b> and <b>Model No</b>{HSN_REQUIRED ? <> and <b>HSN / SAC</b></> : <>, and the <b>HSN / SAC</b> if you have it</>}.</span>
           </p>
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -132,7 +155,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
             <label className="form-label">Brand *</label>
             {creating === 'brand' ? (
               <NewNameField kind="brand" existing={groups} onCreate={createGroup} onPick={pickGroup} onCancel={() => setCreating(null)} />
-            ) : pickerSelect(form.group_id, (e) => (e.target.value === '__new' ? setCreating('brand') : set('group_id')(e)), (
+            ) : pickerSelect(form.group_id, (e) => (e.target.value === '__new' ? setCreating('brand') : changeGroup(e.target.value)), (
               <>
                 {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                 <option value="__new">+ New brand…</option>
@@ -141,12 +164,14 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
           </div>
           <div>
             <label className="form-label">Category *</label>
-            {creating === 'category' ? (
-              <NewNameField kind="category" existing={categories} onCreate={createCategory} onPick={pickCategory} onCancel={() => setCreating(null)} />
+            {creating === 'category' && group ? (
+              <CategoryPicker group={group} groups={groups} categories={categories} onPick={linkCategory} onCreate={createCategory} onCancel={() => setCreating(null)} />
             ) : (
               <>
                 {pickerSelect(form.category_id, (e) => (e.target.value === '__new' ? setCreating('category') : set('category_id')(e)),
-                  <CategoryOptions group={group} categories={categories} />, group ? 'Choose a category…' : 'Choose a brand first, or any category…', !form.category_id)}
+                  <CategoryOptions group={group} categories={categories} current={form.category_id} />,
+                  group ? (group.categories.length ? 'Choose a category…' : `No categories in ${group.name} yet`) : 'Choose a brand first',
+                  !form.category_id, false, !group)}
                 {newToBrand && <p className="text-[11px] text-[#667085] mt-1">“{category.name}” will be added to {group.name}'s categories.</p>}
               </>
             )}
@@ -176,7 +201,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
             <input value={form.series} onChange={set('series')} placeholder="UL Series" className={input} />
           </div>
           <div>
-            <label className="form-label">HSN / SAC *</label>
+            <label className="form-label">HSN / SAC{HSN_REQUIRED ? ' *' : ''}</label>
             <input value={form.hsn_code} onChange={set('hsn_code')} placeholder="85287219" title="HSN for products, SAC for services"
               className={`${input} font-mono ${bad(!form.hsn_code.trim())}`} />
           </div>
@@ -214,7 +239,9 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
 };
 
 // ---- Excel import ----
-const ImportModal = ({ groups, categories, onClose, onDone, showToast }) => {
+// Opened from a brand / category, rows that leave Brand or Category blank go
+// there.
+const ImportModal = ({ groups, categories, defaultGroup, defaultCategory, onClose, onDone, showToast }) => {
   const [step, setStep] = useState('upload');
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -235,7 +262,12 @@ const ImportModal = ({ groups, categories, onClose, onDone, showToast }) => {
     if (!file) return;
     setBusy(true);
     try {
-      setRows(await parseItemsWorkbook(file));
+      const blank = (v) => !String(v ?? '').trim();
+      setRows((await parseItemsWorkbook(file)).map((r) => ({
+        ...r,
+        group: defaultGroup && blank(r.group) ? defaultGroup : r.group,
+        category: defaultCategory && blank(r.category) ? defaultCategory : r.category
+      })));
       setServerErrors([]);
       setStep('preview');
     } catch (err) {
@@ -278,9 +310,16 @@ const ImportModal = ({ groups, categories, onClose, onDone, showToast }) => {
               </div>
               <input ref={fileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => handleFile(e.target.files?.[0])} />
             </label>
+            {(defaultGroup || defaultCategory) && (
+              <p className="rounded-xl border border-[#B3D1F2] bg-[#F5F9FE] p-3 text-xs text-[#004898]">
+                Rows that leave {[defaultGroup && 'Brand', defaultCategory && 'Category'].filter(Boolean).join(' or ')} blank go
+                into <b>{[defaultGroup, defaultCategory].filter(Boolean).join(' · ')}</b>.
+              </p>
+            )}
             <div className="rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] p-4 text-xs text-[#475467] space-y-1.5">
               <p className="font-bold text-[#172033]">How the import works</p>
-              <p>• Brand, Category, Model No, Description, HSN/SAC and Price are required on every row (HSN for products, SAC for services).</p>
+              <p>• Brand, Category, Model No, Description{HSN_REQUIRED ? ', HSN/SAC' : ''} and Price are required on every row.{HSN_REQUIRED
+                ? ' HSN for products, SAC for services.' : ' HSN/SAC can be left blank for now; those items show up on the Clean-up screen.'}</p>
               <p>• A brand or category that doesn't exist yet is created. <b>Check the spelling</b> against the preview's “Will create” list first.</p>
               <p>• A row updates the item with the same <b>Brand + Model No</b>; failing that, the item with the same Description. Anything else is added as new.
                 So you can <b>Export</b>, fill in Brand / Category / Model No in Excel, and import the sheet back.</p>
@@ -439,6 +478,15 @@ export const QuoteItemsPage = ({ readOnly }) => {
   const visibleGroups = groups.filter((g) => g.name.toLowerCase().includes(groupSearch.trim().toLowerCase()));
   const activeGroupRow = groups.find((g) => g.id === activeGroup);
   const activeCategoryName = categories.find((c) => c.id === activeCategory)?.name;
+  // A brand shows only its own categories (counts for that brand); "All
+  // brands" shows every category some brand uses, counted across brands.
+  const categoryChoices = activeGroupRow
+    ? activeGroupRow.categories
+    : categories.filter((c) => Number(c.group_count) > 0 || Number(c.item_count) > 0 || c.id === activeCategory);
+  // A category removed from the active brand stops being a filter.
+  useEffect(() => {
+    if (activeCategory && activeGroupRow && !activeGroupRow.categories.some((c) => c.id === activeCategory)) setActiveCategory('');
+  }, [activeCategory, activeGroupRow]);
   const title = activeGroup === 'none' ? 'No brand' : [activeGroupRow?.name, activeCategoryName].filter(Boolean).join(' · ') || 'All items';
 
   const selectGroup = (id) => { setActiveGroup(id); setActiveCategory(''); };
@@ -460,6 +508,14 @@ export const QuoteItemsPage = ({ readOnly }) => {
       if (activeGroup === g.id) selectGroup('');
       reloadMeta();
       showToast('Brand deleted', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  };
+
+  const removeCategory = async (g, c) => {
+    try {
+      await unlinkQuoteGroupCategory(g.id, c.id);
+      reloadMeta();
+      showToast(`“${c.name}” removed from ${g.name}`, 'success');
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -507,7 +563,7 @@ export const QuoteItemsPage = ({ readOnly }) => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="md:sticky md:top-0 md:z-20 md:-mt-3 md:py-3 md:bg-[#F8FAFC] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold text-[#172033] tracking-tight">Items Catalog</h2>
           <p className="text-xs md:text-sm text-[#667085] mt-0.5">
@@ -555,7 +611,7 @@ export const QuoteItemsPage = ({ readOnly }) => {
 
       <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-5 items-start">
         {/* Brands */}
-        <aside className="card bg-white border border-[#E4E7EC] shadow-xs overflow-hidden lg:sticky lg:top-0">
+        <aside className="card bg-white border border-[#E4E7EC] shadow-xs overflow-hidden lg:sticky lg:top-24">
           <div className="p-3 border-b border-[#F2F4F7] flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-[#98A2B3] absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -566,7 +622,7 @@ export const QuoteItemsPage = ({ readOnly }) => {
               <button onClick={() => setNewGroup(true)} title="New brand" className="p-1.5 rounded-lg border border-[#E4E7EC] text-[#004898] hover:bg-[#EFF5FC]"><Plus className="w-4 h-4" /></button>
             )}
           </div>
-          <nav className="p-2 max-h-[calc(100vh-280px)] overflow-y-auto space-y-0.5">
+          <nav className="p-2 max-h-[calc(100vh-320px)] overflow-y-auto space-y-0.5">
             {newGroup && (
               <div className="pb-2">
                 <NewNameField kind="brand" existing={groups} onCancel={() => setNewGroup(false)}
@@ -621,18 +677,31 @@ export const QuoteItemsPage = ({ readOnly }) => {
                       </span>
                     )}
                   </div>
-                  {active && g.categories.length > 0 && (
+                  {active && (g.categories.length > 0 || !readOnly) && (
                     <div className="ml-5 pl-2 border-l border-[#E4E7EC] my-0.5 space-y-0.5">
                       {g.categories.map((c) => {
                         const on = activeCategory === c.id;
+                        const empty = Number(c.item_count) === 0;
                         return (
-                          <button key={c.id} onClick={() => setActiveCategory(on ? '' : c.id)}
-                            className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11px] font-semibold ${on ? 'bg-[#EFF5FC] text-[#004898]' : 'text-[#475467] hover:bg-[#F8FAFC]'}`}>
-                            <span className="flex items-center gap-1.5 truncate">{on ? <FolderOpen className="w-3.5 h-3.5" /> : <Folder className="w-3.5 h-3.5 text-[#98A2B3]" />}{c.name}</span>
-                            <span className="tabular-nums text-[#98A2B3]">{c.item_count}</span>
-                          </button>
+                          <div key={c.id} className={`group/cat flex items-center rounded-md ${on ? 'bg-[#EFF5FC]' : 'hover:bg-[#F8FAFC]'}`}>
+                            <button onClick={() => setActiveCategory(on ? '' : c.id)}
+                              className={`flex-1 min-w-0 flex items-center justify-between px-2 py-1.5 text-[11px] font-semibold ${on ? 'text-[#004898]' : 'text-[#475467]'}`}>
+                              <span className="flex items-center gap-1.5 truncate">{on ? <FolderOpen className="w-3.5 h-3.5 shrink-0" /> : <Folder className="w-3.5 h-3.5 shrink-0 text-[#98A2B3]" />}{c.name}</span>
+                              <span className={`tabular-nums text-[#98A2B3] ${!readOnly && empty ? 'group-hover/cat:hidden' : ''}`}>{c.item_count}</span>
+                            </button>
+                            {!readOnly && empty && (
+                              <button onClick={() => removeCategory(g, c)} title={`Remove from ${g.name}`}
+                                className="hidden group-hover/cat:block p-1 mr-0.5 text-[#98A2B3] hover:text-[#D92D20]"><X className="w-3 h-3" /></button>
+                            )}
+                          </div>
                         );
                       })}
+                      {!readOnly && (
+                        <button onClick={() => setModal({ type: 'addCategory' })}
+                          className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] font-bold text-[#004898] hover:bg-[#EFF5FC]">
+                          <Plus className="w-3.5 h-3.5" />Add category
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -654,14 +723,15 @@ export const QuoteItemsPage = ({ readOnly }) => {
               <h3 className={`font-extrabold truncate ${activeGroup === 'none' ? 'italic text-[#B42318]' : 'text-[#172033]'}`}>{title}</h3>
               <span className="text-[11px] font-bold text-[#004898] bg-[#EFF5FC] px-2 py-0.5 rounded-full tabular-nums">{data.total}</span>
               {activeGroupRow && !readOnly && (
-                <button onClick={() => setModal({ type: 'item' })} className="text-[11px] font-bold text-[#004898] hover:underline flex items-center gap-1 ml-1"><Plus className="w-3 h-3" />Add here</button>
+                <button onClick={() => setModal({ type: 'item' })} className="text-[11px] font-bold text-[#004898] hover:underline flex items-center gap-1 ml-1 whitespace-nowrap shrink-0"><Plus className="w-3 h-3" />Add here</button>
               )}
             </div>
             <div className="flex flex-col sm:flex-row gap-2 w-full xl:w-auto">
-              <select value={activeCategory} onChange={(e) => setActiveCategory(e.target.value)} title="Category, across every brand"
+              <select value={activeCategory} onChange={(e) => setActiveCategory(e.target.value)}
+                title={activeGroupRow ? `Categories in ${activeGroupRow.name}` : 'Category, across every brand'}
                 className={`text-xs font-semibold border rounded-lg px-3 py-2 outline-none focus:border-[#004898] ${activeCategory ? 'border-[#004898] text-[#004898] bg-[#F5F9FE]' : 'border-[#E4E7EC] text-[#475467]'}`}>
-                <option value="">All categories</option>
-                {categories.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.item_count})</option>)}
+                <option value="">{activeGroupRow ? `All ${activeGroupRow.name} categories` : 'All categories'}</option>
+                {categoryChoices.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.item_count})</option>)}
               </select>
               <div className="relative w-full sm:w-72">
                 <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -705,8 +775,8 @@ export const QuoteItemsPage = ({ readOnly }) => {
                 ) : data.rows.length === 0 ? (
                   <tr><td colSpan={9} className="py-16 text-center">
                     <Package className="w-10 h-10 text-[#D0D5DD] mx-auto" />
-                    <p className="text-sm font-bold text-[#172033] mt-3">{search || activeCategory ? 'No items match' : 'No items here yet'}</p>
-                    {!readOnly && !search && !activeCategory && (
+                    <p className="text-sm font-bold text-[#172033] mt-3">{search ? 'No items match' : activeGroupRow || activeCategory ? `No items in ${title} yet` : 'No items yet'}</p>
+                    {!readOnly && !search && activeGroup !== 'none' && (
                       <div className="flex justify-center gap-2 mt-4">
                         <button onClick={() => setModal({ type: 'item' })} className="btn btn-primary text-xs"><Plus className="w-4 h-4" />Add Item</button>
                         <button onClick={() => setModal({ type: 'import' })} className="btn btn-secondary text-xs"><Upload className="w-4 h-4" />Import Excel</button>
@@ -777,8 +847,26 @@ export const QuoteItemsPage = ({ readOnly }) => {
           showToast={showToast}
         />
       )}
+      {modal?.type === 'addCategory' && activeGroupRow && (
+        <AddCategoryDialog group={activeGroupRow} groups={groups} categories={categories} onClose={() => setModal(null)}
+          onPick={async (c) => {
+            await linkQuoteGroupCategory(activeGroupRow.id, c.id);
+            setModal(null);
+            await reloadMeta();
+            setActiveCategory(c.id);
+            showToast(`“${c.name}” added to ${activeGroupRow.name}`, 'success');
+          }}
+          onCreate={async (name) => {
+            const created = await createQuoteCategory(name, activeGroupRow.id);
+            setModal(null);
+            await reloadMeta();
+            setActiveCategory(created.id);
+            showToast(`Category “${created.name}” created in ${activeGroupRow.name}`, 'success');
+          }} />
+      )}
       {modal?.type === 'import' && (
-        <ImportModal groups={groups} categories={categories} onClose={() => setModal(null)} onDone={refreshAll} showToast={showToast} />
+        <ImportModal groups={groups} categories={categories} defaultGroup={activeGroupRow?.name} defaultCategory={activeCategoryName}
+          onClose={() => setModal(null)} onDone={refreshAll} showToast={showToast} />
       )}
     </div>
   );

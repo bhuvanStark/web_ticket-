@@ -15,7 +15,7 @@ import {
   requestQuoteDelete, cancelQuoteDeleteRequest, approveQuoteDelete, rejectQuoteDelete
 } from '../../services/quoteApiService';
 import { computeVersion, hasOverride, round2, ROUNDING_STEPS } from './quoteEngine';
-import { formatINR, formatNum, formatDate, formatDateTime, QUOTE_STATUS, smToMarginPct, marginTone, todayKey } from './quoteShared';
+import { formatINR, formatNum, formatDate, formatDateTime, QUOTE_STATUS, smToMarginPct, marginTone, todayKey, HSN_REQUIRED } from './quoteShared';
 import { exportQuotePdf, exportQuoteXlsx, exportQuoteAccountingXlsx } from '../../utils/quoteExport';
 
 // Edit lease (backend LOCK_SECONDS = 120): renewed every RENEW_MS while the
@@ -28,9 +28,9 @@ const AUTOSAVE_MS = 3000;
 // The backend refuses a line with neither an item nor a description, so
 // autosave waits until a freshly added blank line is filled in.
 const hasBlankLine = (doc) => doc.sections.some((s) => s.lines.some((l) => !l.model_name && !String(l.description || '').trim()));
-// Every line needs HSN (goods) or SAC (services) before the quote is issued
-// or marked Won; Tally and the DC print it per item. Drafts save and export
-// without it (export only warns).
+// While HSN_REQUIRED is on, every line needs HSN (goods) or SAC (services)
+// before the quote is issued or marked Won; Tally and the DC print it per
+// item. Drafts always save and export without it (export only warns).
 const countMissingHsn = (doc) => doc.sections.reduce((n, s) => n + s.lines.filter((l) => !String(l.hsn_code || '').trim()).length, 0);
 
 // A superseded (or, before manual versioning, issued) version prints the
@@ -190,7 +190,8 @@ const ItemPicker = ({ sectionName, onAdd, onClose }) => {
             <select value={category} onChange={(e) => setCategory(e.target.value)}
               className="text-xs font-semibold border border-[#E4E7EC] rounded-xl px-3 outline-none focus:border-[#004898] max-w-[40%]">
               <option value="">All categories</option>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.item_count})</option>)}
+              {categories.filter((c) => Number(c.item_count) > 0 || c.id === category)
+                .map((c) => <option key={c.id} value={c.id}>{c.name} ({c.item_count})</option>)}
             </select>
           </div>
         </div>
@@ -481,7 +482,8 @@ const LineRow = ({ line, calc, index, globalSm, showCosting, readOnly, onChange,
       </td>
       <td className="px-1 py-2 w-24">
         <input value={line.hsn_code || ''} disabled={readOnly} onChange={(e) => set({ hsn_code: e.target.value })}
-          placeholder={line.line_type === 'service' ? 'SAC *' : 'HSN *'} title={line.line_type === 'service' ? 'SAC code (required)' : 'HSN code (required)'}
+          placeholder={`${line.line_type === 'service' ? 'SAC' : 'HSN'}${HSN_REQUIRED ? ' *' : ''}`}
+          title={`${line.line_type === 'service' ? 'SAC' : 'HSN'} code${HSN_REQUIRED ? ' (required)' : ''}`}
           className={`w-full px-2 py-1.5 rounded-md text-[11px] font-mono outline-none border focus:border-[#004898] focus:bg-white disabled:hover:border-transparent ${String(line.hsn_code || '').trim()
             ? 'bg-transparent text-[#475467] border-transparent hover:border-[#E4E7EC]'
             : 'bg-[#FEF3F2] text-[#B42318] border-[#FDA29B] placeholder:text-[#F97066] placeholder:font-bold'}`} />
@@ -879,7 +881,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
 
   // Won / Lost lock the quotation until reopened; no status freezes a version.
   const changeStatus = async (body) => {
-    if (missingHsn && (body.status === 'won' || (body.status === 'sent' && quote.status === 'draft'))) {
+    if (HSN_REQUIRED && missingHsn && (body.status === 'won' || (body.status === 'sent' && quote.status === 'draft'))) {
       showToast(hsnBlockMessage, 'error');
       return;
     }
@@ -1242,7 +1244,11 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
           <AlertTriangle className="w-4 h-4 text-[#D92D20] shrink-0 mt-0.5" />
           <p>
             <b className="text-[#B42318]">{missingHsn} line{missingHsn === 1 ? '' : 's'} without an HSN/SAC code.</b>{' '}
-            Products need an HSN and services a SAC. You can keep editing and exporting, but the quotation can't be marked Under Process or Won until every line has one. A code typed here is also saved to the item in Quote Items if it has none.
+            Products need an HSN and services a SAC.{' '}
+            {HSN_REQUIRED
+              ? 'You can keep editing and exporting, but the quotation can\'t be marked Under Process or Won until every line has one.'
+              : 'It isn\'t compulsory for now, but Tally and the DC print it per item, so fill it in when you can.'}{' '}
+            A code typed here is also saved to the item in Quote Items if it has none.
           </p>
         </div>
       )}

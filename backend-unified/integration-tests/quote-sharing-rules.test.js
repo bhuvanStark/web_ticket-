@@ -5,6 +5,7 @@
 // PostgreSQL, no mocks — same pattern as project-workspace.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { HSN_REQUIRED } from '../services/quoteService.js';
 
 process.env.JWT_SECRET ||= 'integration-access-secret-change-me';
 process.env.JWT_REFRESH_SECRET ||= 'integration-refresh-secret-change-me';
@@ -281,10 +282,14 @@ test('line comment and product link save, copy to the next version, and links mu
   state.termsV3 = v3;
 });
 
-test('a draft saves without HSN/SAC, but cannot go Under Process or Won until every line has one', async () => {
+test('a draft saves without HSN/SAC; while required, it cannot go Under Process or Won until every line has one', async () => {
   const { id } = state.termsQuote;
   const v3 = state.termsV3;
   const sent = await call('PATCH', `/${id}/status`, tokens.a, { status: 'sent' });
+  if (!HSN_REQUIRED) {
+    assert.equal(sent.status, 200, 'not blocked while HSN/SAC is optional');
+    return;
+  }
   assert.equal(sent.status, 400);
   assert.match(sent.json.error, /1 line\(s\) have no HSN\/SAC/);
   const won = await call('PATCH', `/${id}/status`, tokens.a, { status: 'won', po_number: 'PO-1', po_date: '2026-11-11' });

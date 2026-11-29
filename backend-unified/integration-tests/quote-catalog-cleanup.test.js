@@ -1,10 +1,11 @@
 // Item catalog clean-up (migration 053): brands > shared categories > items,
-// brand + model no unique, HSN/SAC required, and the Clean-up actions (merge,
+// brand + model no unique, HSN/SAC (required only while HSN_REQUIRED), and the Clean-up actions (merge,
 // turn a brand into a category, bulk set, model nos, HSN codes). Real HTTP
 // server, real PostgreSQL, no mocks — same pattern as quote-sharing-rules.test.js.
 // Every brand/category/item here is named with this run's suffix and removed after.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { HSN_REQUIRED } from '../services/quoteService.js';
 
 process.env.JWT_SECRET ||= 'integration-access-secret-change-me';
 process.env.JWT_REFRESH_SECRET ||= 'integration-refresh-secret-change-me';
@@ -81,12 +82,23 @@ test('brands and categories refuse near-identical duplicates', async () => {
   assert.equal((await groupNamed('Kramer')).categories.length, 1, 'created inside the brand, so linked to it');
 });
 
-test('a new item needs brand, category, model no, description and HSN/SAC; brand + model no is unique', async () => {
+test('a new item needs brand, category, model no and description (HSN/SAC while required); brand + model no is unique', async () => {
   const base = { group_id: state.kramer.id, category_id: state.display.id, model_no: 'VM-4HDT', model_name: tag('Amplifier'), hsn_code: '85437099', price: 90000 };
-  for (const [field, re] of [['category_id', /Category/], ['model_no', /Model no/], ['hsn_code', /HSN\/SAC/]]) {
+  const required = [['category_id', /Category/], ['model_no', /Model no/]];
+  if (HSN_REQUIRED) required.push(['hsn_code', /HSN\/SAC/]);
+  for (const [field, re] of required) {
     const res = await call('POST', '/items', { ...base, [field]: '' });
     assert.equal(res.status, 400, field);
     assert.match(res.json.error, re);
+  }
+  if (!HSN_REQUIRED) {
+    // Saves, but is still counted as to sort on the Clean-up screen.
+    const noHsn = await call('POST', '/items', { ...base, model_no: 'VM-NOHSN', model_name: tag('No HSN yet'), hsn_code: '' });
+    assert.equal(noHsn.status, 201);
+    assert.equal(noHsn.data.hsn_code, null);
+    assert.equal(noHsn.data.needs_fix, true);
+    // Removed again so the clean-up counts below only see the old items.
+    assert.equal((await call('POST', '/items/delete', { ids: [noHsn.data.id] })).status, 200);
   }
   const ok = await call('POST', '/items', base);
   assert.equal(ok.status, 201);
@@ -197,7 +209,7 @@ test('Excel import updates by brand + model no, else by description, and rejects
   assert.deepEqual([filled.data.created, filled.data.updated, filled.data.groupsCreated], [0, 1, 1]);
   assert.equal((await item(state.a2)).group_name, tag('Extron'));
 
-  const bad = await call('POST', '/items/import', { rows: [{ ...row, price: 9 }, { ...row, model_no: 'X', hsn_code: '' }] });
+  const bad = await call('POST', '/items/import', { rows: [{ ...row, price: 9 }, { ...row, model_no: 'X', price: '' }] });
   assert.equal(bad.status, 400);
   assert.equal(bad.json.details[0].row, 3);
   assert.equal((await item(state.k1)).price, 5, 'nothing saved');

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLine, computeVersion, roundUpToStep } from '../services/quoteEngine.js';
-import { parseVersionPayload, parseImportRows, parseStatus, parseItem, parseLead } from '../services/quoteService.js';
+import { parseVersionPayload, parseImportRows, parseStatus, parseItem, parseLead, HSN_REQUIRED } from '../services/quoteService.js';
 
 const status400 = (fn, re) => assert.throws(fn, (err) => err.status === 400 && (!re || re.test(err.message)));
 
@@ -86,10 +86,11 @@ test('import keeps the last row for the same brand + model no', () => {
   const out = parseImportRows([row, { ...row, group: 'lg', model_no: '55ul5q', model_name: 'B' }, { ...row, group: 'Samsung' }]);
   assert.deepEqual(out.map((r) => r.model_name), ['B', 'A']);
   assert.throws(() => parseImportRows([{ ...row, model_no: '' }]), (err) => /Model no/.test(err.details[0].error));
-  assert.throws(() => parseImportRows([{ ...row, hsn_code: ' ' }]), (err) => /HSN\/SAC/.test(err.details[0].error));
+  if (HSN_REQUIRED) assert.throws(() => parseImportRows([{ ...row, hsn_code: ' ' }]), (err) => /HSN\/SAC/.test(err.details[0].error));
+  else assert.equal(parseImportRows([{ ...row, hsn_code: ' ' }])[0].hsn_code, null);
 });
 
-test('item needs a brand, a category, a model no, a description, an HSN/SAC and a price', () => {
+test('item needs a brand, a category, a model no, a description and a price (HSN/SAC only while required)', () => {
   const id = '00000000-0000-4000-8000-000000000000';
   const full = { group_id: id, category_id: id, model_no: '55UL5Q', model_name: 'X', hsn_code: '85287219', price: 1 };
   status400(() => parseItem({ ...full, group_id: undefined }), /Brand/);
@@ -97,7 +98,8 @@ test('item needs a brand, a category, a model no, a description, an HSN/SAC and 
   status400(() => parseItem({ ...full, model_no: ' ' }), /Model no/);
   status400(() => parseItem({ ...full, model_name: '' }), /Description/);
   status400(() => parseItem({ ...full, price: undefined }), /Price/);
-  status400(() => parseItem({ ...full, hsn_code: '' }), /HSN\/SAC/);
+  if (HSN_REQUIRED) status400(() => parseItem({ ...full, hsn_code: '' }), /HSN\/SAC/);
+  else assert.equal(parseItem({ ...full, hsn_code: '' }).hsn_code, null);
 });
 
 test('product links must be web addresses; a bare domain gets https://', () => {

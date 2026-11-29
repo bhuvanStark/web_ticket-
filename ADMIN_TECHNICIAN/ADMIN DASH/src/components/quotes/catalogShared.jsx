@@ -1,10 +1,10 @@
 // Catalog rules shared by the Items page and its Clean-up screen:
 // Brand (group) > shared Category > Item, an item identified by brand +
-// model no. Creating a brand or category goes through NewNameField, which
+// model no. Creating a brand goes through NewNameField, which
 // warns first and lists look-alike names so near-duplicates ("Krammer",
 // "Displays") aren't made by mistake. The server blocks exact duplicates.
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, Check, FolderPlus, Loader2, Plus, Search, X } from 'lucide-react';
 
 export const Modal = ({ title, icon: Icon, onClose, children, wide, busy }) => (
   <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
@@ -154,25 +154,123 @@ export const NewNameField = ({ kind, existing, onCreate, onPick, onCancel, autoF
   );
 };
 
-// Category <select> for a brand: its own categories first, then the shared
-// list to reuse, then "+ New category…" (value '__new').
-export const CategoryOptions = ({ group, categories }) => {
-  const own = new Set((group?.categories || []).map((c) => c.id));
-  const mine = categories.filter((c) => own.has(c.id));
-  const others = categories.filter((c) => !own.has(c.id));
+// Category <select>. With a brand: only that brand's categories (plus the
+// item's current one if it isn't linked yet), then "+ Add category to
+// <brand>…" (value '__new'), which opens CategoryPicker. With no brand:
+// every category some brand uses; `allowNew` adds "+ New category…".
+export const CategoryOptions = ({ group, categories, current, allowNew = false }) => {
+  const list = group
+    ? (group.categories || [])
+    : categories.filter((c) => Number(c.group_count) > 0 || Number(c.item_count) > 0);
+  const extra = current && !list.some((c) => c.id === current) ? categories.find((c) => c.id === current) : null;
   return (
     <>
-      {mine.length > 0 && (
-        <optgroup label={`In ${group.name}`}>
-          {mine.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </optgroup>
-      )}
-      {others.length > 0 && (
-        <optgroup label={group ? 'Reuse from other brands' : 'Categories'}>
-          {others.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </optgroup>
-      )}
-      <option value="__new">+ New category…</option>
+      {extra && <option value={extra.id}>{extra.name}</option>}
+      {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      {group ? <option value="__new">+ Add category to {group.name}…</option> : allowNew && <option value="__new">+ New category…</option>}
     </>
   );
 };
+
+// "Add category to <brand>": pick one from the shared list (each shows the
+// brands already using it), or create a new one. Either way it is linked to
+// this brand only. onPick(category) / onCreate(name) do the linking.
+export const CategoryPicker = ({ group, groups, categories, onPick, onCreate, onCancel, autoFocus = true }) => {
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const usedBy = useMemo(() => {
+    const map = new Map();
+    groups.forEach((g) => (g.categories || []).forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, []);
+      map.get(c.id).push(g.name);
+    }));
+    return map;
+  }, [groups]);
+  const own = useMemo(() => new Set((group?.categories || []).map((c) => c.id)), [group]);
+  const others = useMemo(() => categories.filter((c) => !own.has(c.id)), [categories, own]);
+  const value = q.trim();
+  const shown = useMemo(() => {
+    if (!value) return others;
+    const n = norm(value);
+    const similar = new Set(similarNames(value, others).map((c) => c.id));
+    return others.filter((c) => norm(c.name).includes(n) || similar.has(c.id));
+  }, [others, value]);
+  const exact = value ? exactMatch(value, categories) : null;
+  const alreadyHere = exact && own.has(exact.id);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError('');
+    try { await fn(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="rounded-xl border border-[#B3D1F2] bg-[#F5F9FE] p-3 space-y-2.5">
+      <p className="text-[11px] leading-snug text-[#344054]">
+        Add a category to <b>{group.name}</b>. Pick one other brands already use, or create a new one. It's added to {group.name} only.
+      </p>
+      <div className="flex gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-3.5 h-3.5 text-[#98A2B3] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            autoFocus={autoFocus} value={q} disabled={busy}
+            onChange={(e) => { setQ(e.target.value); setError(''); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { e.stopPropagation(); onCancel(); }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (exact && !alreadyHere) run(() => onPick(exact));
+                else if (value && !exact && !shown.length) run(() => onCreate(value));
+              }
+            }}
+            placeholder="Find or type a category, e.g. Display"
+            className="w-full pl-8 pr-2 py-2 text-sm bg-white border border-[#E4E7EC] rounded-lg outline-none focus:border-[#004898] focus:ring-2 focus:ring-[#004898]/10"
+          />
+        </div>
+        <button type="button" onClick={onCancel} disabled={busy} className="btn btn-secondary !px-2.5 shrink-0" title="Cancel"><X className="w-4 h-4" /></button>
+      </div>
+      {alreadyHere && <p className="text-[11px] font-semibold text-[#027A48]">“{exact.name}” is already in {group.name}.</p>}
+      <div className="max-h-52 overflow-y-auto rounded-lg border border-[#E4E7EC] bg-white divide-y divide-[#F2F4F7]">
+        {shown.length === 0 ? (
+          <p className="px-3 py-3 text-[11px] text-[#667085]">{value ? 'No category with this name yet.' : 'Every category is already in this brand.'}</p>
+        ) : shown.map((c) => {
+          const brands = usedBy.get(c.id) || [];
+          return (
+            <button key={c.id} type="button" disabled={busy} onClick={() => run(() => onPick(c))}
+              className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left hover:bg-[#EFF5FC] disabled:opacity-60">
+              <span className="text-xs font-semibold text-[#172033] truncate">{c.name}</span>
+              <span className="text-[10px] text-[#98A2B3] truncate max-w-[55%]" title={brands.join(', ')}>
+                {brands.length ? `in ${brands.slice(0, 3).join(', ')}${brands.length > 3 ? ` +${brands.length - 3}` : ''}` : 'not in any brand'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {error && <p className="text-[11px] font-semibold text-[#B42318]">{error}</p>}
+      {value && !exact && (
+        <div className="space-y-1.5">
+          {shown.length > 0 && (
+            <p className="flex items-start gap-1.5 text-[11px] text-[#93370D]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px text-[#DC6803]" />
+              <span>Check the list above first. Only create a new category if it isn't there under a slightly different spelling.</span>
+            </p>
+          )}
+          <button type="button" onClick={() => run(() => onCreate(value))} disabled={busy}
+            className="btn btn-primary text-xs w-full justify-center disabled:opacity-50">
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+            {shown.length ? `None of these — create “${value}”` : `Create “${value}” in ${group.name}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const AddCategoryDialog = ({ onClose, ...props }) => (
+  <Modal title={`Add category to ${props.group.name}`} icon={FolderPlus} onClose={onClose}>
+    <div className="p-5 overflow-y-auto">
+      <CategoryPicker {...props} onCancel={onClose} />
+    </div>
+  </Modal>
+);

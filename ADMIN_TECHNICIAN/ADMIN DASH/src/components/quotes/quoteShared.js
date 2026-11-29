@@ -4,6 +4,12 @@ import { useEffect, useState } from 'react';
 import { Users, FileText, Package } from 'lucide-react';
 import { fetchQuoteAccess } from '../../services/quoteApiService';
 
+// Paused 2026-11-29: items save, import, and quotations go Under Process /
+// Won without HSN/SAC; the Clean-up screen still counts and lists the missing
+// ones. Set true to make it compulsory again, together with HSN_REQUIRED in
+// backend-unified/services/quoteService.js.
+export const HSN_REQUIRED = false;
+
 // Back-Office Quote Managers get these on top of their normal nav.
 export const quoteNavItems = [
   { id: 'quote-leads', label: 'Quote Leads', mobileLabel: 'Leads', icon: Users },

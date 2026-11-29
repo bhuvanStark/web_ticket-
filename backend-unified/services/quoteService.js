@@ -136,8 +136,15 @@ const toNum = (row, fields) => {
 // ============================================
 // Rules (migration 053): a group is a brand; categories are one shared list
 // a group links to; an item is identified by group + model no. New and
-// edited items need all three, plus an HSN (goods) or SAC (services) code. Items imported before 053 have no category
-// or model no yet; the clean-up actions below exist to sort them.
+// edited items need all three. HSN (goods) / SAC (services) is required only
+// while HSN_REQUIRED is on; either way a missing one is counted and listed on
+// the Clean-up screen. Items imported before 053 have no category or model
+// no yet; the clean-up actions below exist to sort them.
+
+// Paused 2026-11-29: items save, import, and quotations go Under Process /
+// Won without HSN/SAC. Set true to make it compulsory again (and the same
+// flag in the Admin Dash's quoteShared.js).
+export const HSN_REQUIRED = false;
 
 const nameTaken = (what) => (error) => {
   if (error.code === '23505') throw fail(400, `A ${what} with this name already exists`);
@@ -379,7 +386,7 @@ export function parseItem(body) {
     model_no: text(body.model_no, 'Model no', 100, { required: true }),
     series: text(body.series, 'Series', 200),
     model_name: text(body.model_name, 'Description', 200, { required: true }),
-    hsn_code: text(body.hsn_code, 'HSN/SAC code', 20, { required: true }),
+    hsn_code: text(body.hsn_code, 'HSN/SAC code', 20, { required: HSN_REQUIRED }),
     price: number(body.price, 'Price', { required: true, max: 1e11 }),
     gst_rate: number(body.gst_rate, 'GST %', { max: 100, fallback: 18 }),
     remark: text(body.remark, 'Model name / make', 1000),
@@ -597,7 +604,7 @@ export function parseImportRows(rows) {
         model_no: text(row.model_no, 'Model no', 100, { required: true }),
         series: text(row.series, 'Series', 200),
         model_name: text(row.model_name, 'Description', 200, { required: true }),
-        hsn_code: text(row.hsn_code, 'HSN/SAC code', 20, { required: true }),
+        hsn_code: text(row.hsn_code, 'HSN/SAC code', 20, { required: HSN_REQUIRED }),
         price: number(row.price, 'Price', { required: true, max: 1e11 }),
         gst_rate: number(row.gst_rate, 'GST %', { max: 100, fallback: 18 }),
         remark: text(row.remark, 'Remark', 1000),
@@ -1255,15 +1262,16 @@ export function parseStatus(body) {
 
 // Won / Lost lock the whole quotation (assertOpen) until it is reopened;
 // Won also records which version won. Status never freezes a version.
-// Issuing (Draft → Under Process) and Won need HSN (goods) or SAC (services)
-// on every line of the latest version: Tally and the DC print it per item.
+// While HSN_REQUIRED is on, issuing (Draft → Under Process) and Won need HSN
+// (goods) or SAC (services) on every line of the latest version: Tally and
+// the DC print it per item.
 // Reopening a Won / Lost quote is never blocked, so it can be fixed.
 export async function setQuoteStatus(id, body, userId) {
   const next = parseStatus(body);
   await withTransaction(async (client) => {
     const quote = await writeGuard(client, id, userId);
     const latest = await latestVersion(client, id);
-    if (next.status === 'won' || (next.status === 'sent' && quote.status === 'draft')) {
+    if (HSN_REQUIRED && (next.status === 'won' || (next.status === 'sent' && quote.status === 'draft'))) {
       const { rows } = await client.query(
         `SELECT count(*)::int AS n FROM quote_lines ln JOIN quote_sections s ON s.id = ln.section_id
           WHERE s.version_id = $1 AND (ln.hsn_code IS NULL OR btrim(ln.hsn_code) = '')`,

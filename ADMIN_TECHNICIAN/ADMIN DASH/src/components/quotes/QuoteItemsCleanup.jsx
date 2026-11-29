@@ -14,7 +14,8 @@ import {
   fetchQuoteItems, bulkSetQuoteItems, setQuoteItemModelNos, setQuoteItemHsnCodes, createQuoteGroup, renameQuoteGroup, deleteQuoteGroup,
   mergeQuoteGroup, convertQuoteGroupToCategory, createQuoteCategory, linkQuoteGroupCategory, unlinkQuoteGroupCategory
 } from '../../services/quoteApiService';
-import { Modal, NewNameField, CategoryOptions, similarNames, suggestFromMake } from './catalogShared';
+import { HSN_REQUIRED } from './quoteShared';
+import { Modal, NewNameField, CategoryOptions, AddCategoryDialog, similarNames, suggestFromMake } from './catalogShared';
 
 const PAGE_SIZE = 50;
 const NONE = 'none';
@@ -31,9 +32,9 @@ const FILTERS = [
 
 const RULES = [
   ['Brand', 'is the make: LG, Samsung, Kramer. One name per brand.'],
-  ['Category', 'is the product type: Display, Speaker. Shared by all brands, so filtering by Display shows every brand\'s displays.'],
+  ['Category', 'is the product type: Display, Speaker. A brand only lists the categories added to it; add one from the shared list so filtering by Display still shows every brand\'s displays.'],
   ['Model No', 'is the maker\'s part number. Brand + Model No identifies an item; two items of one brand can\'t share a model no.'],
-  ['HSN / SAC', 'is required: HSN for products, SAC for services. Tally and the DC print it for every item.'],
+  ['HSN / SAC', `is ${HSN_REQUIRED ? 'required' : 'not compulsory for now, but listed here until filled'}: HSN for products, SAC for services. Tally and the DC print it for every item.`],
   ['Description', 'is free text and can be edited any time.']
 ];
 
@@ -250,7 +251,7 @@ const CleanupRow = ({ item, groups, groupsById, categories, selected, onToggle, 
       <td className="px-3 py-3">
         <select value={item.category_id || ''} disabled={state?.saving} onChange={(e) => onSetCategory(item, e.target.value)} className={cellSelect(miss.category)}>
           {!item.category_id && <option value="">Choose category…</option>}
-          <CategoryOptions group={group} categories={categories} />
+          <CategoryOptions group={group} categories={categories} current={item.category_id} allowNew />
         </select>
       </td>
       <td className="px-3 py-3">
@@ -680,7 +681,7 @@ export const QuoteItemsCleanup = ({ groups, categories, summary, reloadMeta, onE
               </select>
               <select value="" disabled={bulkBusy} onChange={(e) => bulk('category', e.target.value)} className="text-xs font-semibold border border-[#B3D1F2] bg-white rounded-lg px-2 py-1.5 outline-none">
                 <option value="">Set category…</option>
-                <CategoryOptions group={activeGroupRow} categories={categories} />
+                <CategoryOptions group={activeGroupRow} categories={categories} allowNew />
               </select>
               {bulkBusy && <Loader2 className="w-4 h-4 animate-spin text-[#004898]" />}
               <button onClick={() => setSelected(new Set())} className="ml-auto font-semibold text-[#475467] hover:text-[#172033] px-2 py-1">Clear</button>
@@ -747,9 +748,18 @@ export const QuoteItemsCleanup = ({ groups, categories, summary, reloadMeta, onE
             if (dialog.ids?.length) await pickBrandFor(dialog.ids, created); else setDialog(null);
           }} />
       )}
-      {dialog?.type === 'newCategory' && (
-        <NewNameDialog kind="category" existing={categories} onClose={() => setDialog(null)}
-          title={dialog.groupId && groupsById.get(dialog.groupId) ? `New category in ${groupsById.get(dialog.groupId).name}` : 'New category'}
+      {dialog?.type === 'newCategory' && groupsById.get(dialog.groupId) && (
+        <AddCategoryDialog group={groupsById.get(dialog.groupId)} groups={groups} categories={categories} onClose={() => setDialog(null)}
+          onPick={(c) => pickCategoryFor(dialog.ids, c, dialog.groupId)}
+          onCreate={async (name) => {
+            const created = await createQuoteCategory(name, dialog.groupId);
+            await reloadMeta();
+            showToast(`Category “${created.name}” created in ${groupsById.get(dialog.groupId).name}`, 'success');
+            if (dialog.ids?.length) { setDialog(null); await applyCategory(dialog.ids, created.id, created.name); } else setDialog(null);
+          }} />
+      )}
+      {dialog?.type === 'newCategory' && !groupsById.get(dialog.groupId) && (
+        <NewNameDialog kind="category" existing={categories} onClose={() => setDialog(null)} title="New category"
           onPick={(c) => pickCategoryFor(dialog.ids, c, dialog.groupId)}
           onCreate={async (name) => {
             const created = await createQuoteCategory(name, dialog.groupId);

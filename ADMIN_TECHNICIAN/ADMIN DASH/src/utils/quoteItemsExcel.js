@@ -3,6 +3,7 @@
 // Headers are matched by name (any order, case/spacing ignored). ExcelJS is
 // loaded only when used. An export can be filled in and imported back: rows
 // match on Brand + Model No, else on Description.
+import { HSN_REQUIRED } from '../components/quotes/quoteShared';
 
 export const ITEM_COLUMNS = [
   { key: 'group', header: 'Brand', width: 18, aliases: ['brand', 'group', 'make', 'oem'] },
@@ -100,7 +101,7 @@ export function validateItemRow(row) {
   if (!String(row.category ?? '').trim()) problems.push('Category missing');
   if (!String(row.model_no ?? '').trim()) problems.push('Model No missing');
   if (!String(row.model_name ?? '').trim()) problems.push('Description missing');
-  if (!String(row.hsn_code ?? '').trim()) problems.push('HSN/SAC missing');
+  if (HSN_REQUIRED && !String(row.hsn_code ?? '').trim()) problems.push('HSN/SAC missing');
   const price = typeof row.price === 'number' ? row.price : Number(String(row.price ?? '').replace(/[,₹\s]/g, ''));
   if (row.price === '' || row.price == null || !Number.isFinite(price) || price < 0) problems.push('Price invalid');
   if (row.gst_rate !== '' && row.gst_rate != null) {
