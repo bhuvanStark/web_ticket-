@@ -18,7 +18,7 @@ import { AttendanceDetailsModal } from './AttendanceDetailsModal';
 import { HolidaysModal } from './HolidaysModal';
 import { LocationSummary } from './LocationSummary';
 import { exportAttendance } from '../../utils/attendanceExport';
-import { exportAttendanceCalendar } from '../../utils/attendanceCalendarExport';
+import { exportAttendanceCalendar, exportStartFor } from '../../utils/attendanceCalendarExport';
 import {
   fetchAdminAttendanceInApi,
   fetchAdminAttendanceExportInApi,
@@ -323,10 +323,14 @@ export const AttendancePage = () => {
     }
     setIsExporting(true);
     try {
+      // The calendar's Earned Leave depends on the whole month, so its rows
+      // start on the 1st (within the server's 366-day range limit).
+      const monthStart = exportStartFor(start);
+      const fetchStart = isCalendarExport && (Date.parse(end) - Date.parse(monthStart)) / 86400000 < 366 ? monthStart : start;
       const exportRows = exportRange === 'today'
         ? rows
         : (await fetchAdminAttendanceExportInApi({
-            startDate: start,
+            startDate: fetchStart,
             endDate: end,
             card: cardFilter || undefined,
             branch: branch || undefined,
