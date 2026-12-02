@@ -723,7 +723,8 @@ export async function listEvents(quoteId) {
 // ============================================
 
 // A lead is one customer + project (case and spacing ignored, see
-// quote_lead_key() in migration 049); it holds at most one quotation.
+// quote_lead_key() in migration 049). It holds one quotation per scope
+// (migration 056, see QUOTE SCOPES below).
 export function parseLead(body) {
   return {
     customer: text(body.customer, 'Customer', 200, { required: true }),
@@ -785,12 +786,12 @@ export async function listLeads({ search } = {}) {
   const { rows } = await query(`
     SELECT l.id, l.customer, l.project, l.site_location, l.contact_person, l.account_manager_id,
            am.full_name AS account_manager_name, am.phone AS account_manager_phone, l.created_at, l.updated_at,
-           b.full_name AS created_by_name,
+           l.created_by, b.full_name AS created_by_name,
            count(q.id)::int AS quote_count,
            count(q.id) FILTER (WHERE q.status = 'won')::int AS won_count,
            max(q.updated_at) AS last_quote_at,
-           min(q.id::text)::uuid AS quote_id,
-           min(q.status) AS quote_status
+           coalesce(json_agg(json_build_object('id', q.id, 'scope_title', q.scope_title, 'status', q.status)
+                    ORDER BY q.created_at, q.id) FILTER (WHERE q.id IS NOT NULL), '[]') AS quotes
       FROM quote_leads l
       LEFT JOIN back_office b ON b.id = l.created_by
       LEFT JOIN sales am ON am.id = l.account_manager_id
@@ -811,7 +812,7 @@ export async function createLead(body, userId) {
      RETURNING id, customer, project, site_location, contact_person, account_manager_id, created_at, updated_at`,
     [lead.customer, lead.project, lead.site_location, lead.contact_person, lead.account_manager_id, userId]
   ).catch(onLeadConflict(lead));
-  return { ...rows[0], quote_count: 0, won_count: 0, quote_id: null };
+  return { ...rows[0], quote_count: 0, won_count: 0, quotes: [] };
 }
 
 // Editing a lead only changes drafts: issued versions keep the snapshot of
@@ -859,19 +860,20 @@ export async function listQuotes({ search, status } = {}) {
   if (term) {
     values.push(`%${term.replace(/[%_\\]/g, '\\$&')}%`);
     const p = `$${values.length}`;
-    where.push(`(l.customer ILIKE ${p} OR l.project ILIKE ${p} OR q.project_ref ILIKE ${p})`);
+    where.push(`(l.customer ILIKE ${p} OR l.project ILIKE ${p} OR q.project_ref ILIKE ${p} OR q.scope_title ILIKE ${p})`);
   }
   const { rows } = await query(`
-    SELECT q.id, q.lead_id, q.project_ref, q.status, q.po_number, q.po_date::text AS po_date, q.lost_reason,
+    SELECT q.id, q.lead_id, q.scope_title, q.project_ref, q.status, q.po_number, q.po_date::text AS po_date, q.lost_reason,
            q.created_at, q.updated_at, l.customer, l.project, l.site_location,
-           b.full_name AS created_by_name,
+           q.created_by, b.full_name AS created_by_name, l.created_by AS lead_created_by, lb.full_name AS lead_created_by_name,
            q.delete_requested_at, q.delete_reason, rb.full_name AS delete_requested_by_name,
            v.id AS version_id, v.version_no, v.quote_date::text AS quote_date, v.sm, v.supply_osp, v.supply_price,
-           v.services_osp, v.services_price, v.gst_total, v.grand_total, v.updated_at AS version_updated_at,
+           v.services_osp, v.services_price, v.gst_total, v.grand_total, v.margin_basis, v.updated_at AS version_updated_at,
            v.issued_at
       FROM quotes q
       JOIN quote_leads l ON l.id = q.lead_id
       LEFT JOIN back_office b ON b.id = q.created_by
+      LEFT JOIN back_office lb ON lb.id = l.created_by
       LEFT JOIN back_office rb ON rb.id = q.delete_requested_by
       JOIN LATERAL (
         SELECT * FROM quote_versions WHERE quote_id = q.id ORDER BY version_no DESC LIMIT 1
@@ -882,44 +884,47 @@ export async function listQuotes({ search, status } = {}) {
 }
 
 const quoteExists = (quoteId) => Object.assign(
-  fail(409, 'This lead already has a quotation. Open it and make a new version instead.'),
+  fail(409, 'This lead already has a quotation. Open it and make a new version, or add a scope.'),
   { details: { code: 'QUOTE_EXISTS', quote_id: quoteId } }
 );
 
-// One quotation per lead (unique index quotes_lead_unique).
+// A new quotation (V1, one empty solution) under a lead the caller has locked.
+async function insertQuote(client, leadId, { projectRef = null, scopeTitle = null, detail = null }, userId) {
+  const { rows } = await client.query(
+    'INSERT INTO quotes (lead_id, project_ref, scope_title, created_by) VALUES ($1, $2, $3, $4) RETURNING id',
+    [leadId, projectRef, scopeTitle, userId]
+  );
+  const quoteId = rows[0].id;
+  const version = await client.query(
+    `INSERT INTO quote_versions (quote_id, version_no, notes, terms, delivery_timeline, created_by, updated_by)
+     VALUES ($1, 1, $2, $3, $4, $5, $5) RETURNING id`,
+    [quoteId, DEFAULT_NOTES, DEFAULT_TERMS, DEFAULT_DELIVERY, userId]
+  );
+  await client.query(
+    `INSERT INTO quote_sections (version_id, kind, name, sort_order) VALUES ($1, 'solution', '', 0)`,
+    [version.rows[0].id]
+  );
+  await logEvent(client, quoteId, 'created', { by: userId, versionNo: 1, detail });
+  return { id: quoteId, version_id: version.rows[0].id };
+}
+
+// A lead's first quotation. Further ones are scopes (addScope), started from
+// an open quotation so the person sees what the lead already holds.
 export async function createQuote(body, userId) {
   const leadId = uuid(body.lead_id, 'Lead');
   return withTransaction(async (client) => {
     const lead = await client.query('SELECT id FROM quote_leads WHERE id = $1 FOR UPDATE', [leadId]);
     if (!lead.rows[0]) throw fail(404, 'Lead not found');
-    const existing = await client.query('SELECT id FROM quotes WHERE lead_id = $1', [leadId]);
+    const existing = await client.query('SELECT id FROM quotes WHERE lead_id = $1 ORDER BY created_at, id LIMIT 1', [leadId]);
     if (existing.rows[0]) throw quoteExists(existing.rows[0].id);
-    const { rows } = await client.query(
-      'INSERT INTO quotes (lead_id, project_ref, created_by) VALUES ($1, $2, $3) RETURNING id',
-      [leadId, text(body.project_ref, 'Project Ref', 200), userId]
-    );
-    const quoteId = rows[0].id;
-    const version = await client.query(
-      `INSERT INTO quote_versions (quote_id, version_no, notes, terms, delivery_timeline, created_by, updated_by)
-       VALUES ($1, 1, $2, $3, $4, $5, $5) RETURNING id`,
-      [quoteId, DEFAULT_NOTES, DEFAULT_TERMS, DEFAULT_DELIVERY, userId]
-    );
-    await client.query(
-      `INSERT INTO quote_sections (version_id, kind, name, sort_order) VALUES ($1, 'solution', '', 0)`,
-      [version.rows[0].id]
-    );
-    await logEvent(client, quoteId, 'created', { by: userId, versionNo: 1 });
-    return { id: quoteId, version_id: version.rows[0].id };
-  }).catch((error) => {
-    if (error.code === '23505') throw quoteExists(null);
-    throw error;
+    return insertQuote(client, leadId, { projectRef: text(body.project_ref, 'Project Ref', 200) }, userId);
   });
 }
 
 // `editing` is the live edit lease (null when free or expired).
 async function loadQuote(id, db = { query }) {
   const { rows } = await db.query(`
-    SELECT q.id, q.lead_id, q.project_ref, q.status, q.po_number, q.po_date::text AS po_date, q.lost_reason,
+    SELECT q.id, q.lead_id, q.scope_title, q.project_ref, q.status, q.po_number, q.po_date::text AS po_date, q.lost_reason,
            q.won_version_id, q.created_at, q.updated_at, l.customer, l.project, l.site_location, l.contact_person,
            am.full_name AS account_manager_name, am.phone AS account_manager_phone,
            b.full_name AS created_by_name,
@@ -943,14 +948,22 @@ export async function getQuote(id) {
   const quote = await loadQuote(id);
   const { rows: versions } = await query(`
     SELECT v.id, v.version_no, v.quote_date::text AS quote_date, v.sm, v.supply_osp, v.supply_price, v.services_osp,
-           v.services_price, v.gst_total, v.grand_total, v.created_at, v.updated_at, v.issued_at,
+           v.services_price, v.gst_total, v.grand_total, v.margin_basis, v.created_at, v.updated_at, v.issued_at,
            b.full_name AS updated_by_name, ib.full_name AS issued_by_name
       FROM quote_versions v
       LEFT JOIN back_office b ON b.id = v.updated_by
       LEFT JOIN back_office ib ON ib.id = v.issued_by
      WHERE v.quote_id = $1
      ORDER BY v.version_no DESC`, [id]);
-  return { ...quote, versions: versions.map((v) => toNum(v, VERSION_NUMS)) };
+  const { rows: scopes } = await query(
+    'SELECT id, scope_title, status FROM quotes WHERE lead_id = $1 ORDER BY created_at, id', [quote.lead_id]
+  );
+  return {
+    ...quote,
+    versions: versions.map((v) => toNum(v, VERSION_NUMS)),
+    scopes,
+    movable: quote.status === 'draft' && !(await hasGoneOut({ query }, id))
+  };
 }
 
 async function loadVersionContent(versionId, db = { query }) {
@@ -1114,10 +1127,11 @@ async function lockedCheck(client, quoteId, versionId, baseUpdatedAt, userId) {
 async function snapshotLead(client, quote, versionId) {
   await client.query(
     `UPDATE quote_versions SET issued_customer = $2, issued_project = $3, issued_site_location = $4,
-            issued_contact_person = $5, issued_account_manager = $6, issued_account_manager_phone = $7
+            issued_contact_person = $5, issued_account_manager = $6, issued_account_manager_phone = $7,
+            issued_scope_title = $8
       WHERE id = $1 AND issued_customer IS NULL`,
     [versionId, quote.customer, quote.project, quote.site_location, quote.contact_person,
-      quote.account_manager_name, quote.account_manager_phone]
+      quote.account_manager_name, quote.account_manager_phone, quote.scope_title]
   );
 }
 
@@ -1290,6 +1304,154 @@ export async function setQuoteStatus(id, body, userId) {
   return getQuote(id);
 }
 
+// ============================================
+// QUOTE SCOPES (migration 056)
+// ============================================
+// A lead holds one quotation per scope: a separate PO, approval or timing
+// ("Supply & Installation", "Phase 2 – Training Room", "AMC"). A revision of
+// the same offer is a version; another room on the same PO is a section.
+// Every scope is won or lost on its own. Once a lead has two or more scopes,
+// each needs a title, unique within the lead. All scope writes lock the lead
+// row first, so two people adding or renaming at once can't both win.
+
+export const MAX_SCOPES = 10;
+const SCOPE_FILLER = /^(scope|new|new scope|quote|quotation|test|untitled|other|misc|copy)( ?\d+)?$/i;
+const scopeKey = (title) => String(title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export function parseScopeTitle(value, label = 'Scope title') {
+  const title = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (!title) throw fail(400, `${label} is required`);
+  if (title.length > 60) throw fail(400, `${label} must be 60 characters or fewer`);
+  if (SCOPE_FILLER.test(title)) {
+    throw fail(400, `"${title}" doesn't say what the scope is. Use something like "Supply & Installation" or "Phase 2 – Training Room".`);
+  }
+  return title;
+}
+
+const scopeTaken = (title) => fail(409, `This lead already has a scope called "${title}". Pick another title.`);
+const tooManyScopes = () => fail(400, `A lead can hold at most ${MAX_SCOPES} scopes. Is this really the same project? If not, make a new lead.`);
+// The unique index is the backstop for two people naming scopes at once.
+const onScopeConflict = (error) => {
+  if (error.code === '23505' && error.constraint === 'quotes_lead_scope_unique') {
+    throw fail(409, 'This lead already has a scope with that title. Pick another title.');
+  }
+  throw error;
+};
+
+async function lockScopes(client, leadId) {
+  const lead = await client.query('SELECT id FROM quote_leads WHERE id = $1 FOR UPDATE', [leadId]);
+  if (!lead.rows[0]) throw fail(404, 'Lead not found');
+  const { rows } = await client.query(
+    'SELECT id, scope_title, status FROM quotes WHERE lead_id = $1 ORDER BY created_at, id', [leadId]
+  );
+  return rows;
+}
+
+// Whether a quotation has been in front of anyone outside: a status beyond
+// Draft, an export, an issue or a second version.
+async function hasGoneOut(db, quoteId) {
+  const { rows } = await db.query(`
+    SELECT EXISTS (SELECT 1 FROM quote_versions WHERE quote_id = $1
+                     AND (version_no > 1 OR issued_at IS NOT NULL OR issued_customer IS NOT NULL))
+        OR EXISTS (SELECT 1 FROM quote_events WHERE quote_id = $1
+                     AND action IN ('issued', 'exported', 'status_sent', 'status_won', 'status_lost')) AS out`,
+  [quoteId]);
+  return rows[0].out;
+}
+
+// A new scope under the same lead, started from one of its quotations. If
+// that quotation has no title yet (the lead had a single scope), it is named
+// first in the same step, so every scope of the lead ends up titled.
+export async function addScope(quoteId, body, userId) {
+  const title = parseScopeTitle(body.title, 'New scope title');
+  return withTransaction(async (client) => {
+    const { lead_id: leadId } = await loadQuote(quoteId, client);
+    const scopes = await lockScopes(client, leadId);
+    const source = scopes.find((q) => q.id === quoteId);
+    if (!source) throw fail(409, 'This quotation was just moved to another lead. Reload and try again.');
+    if (scopes.length >= MAX_SCOPES) throw tooManyScopes();
+    if (scopes.some((q) => q.id !== quoteId && !q.scope_title)) {
+      throw fail(409, 'Another scope of this lead has no title yet. Open it and give it one first.');
+    }
+    const taken = scopes.filter((q) => q.scope_title).map((q) => scopeKey(q.scope_title));
+    if (!source.scope_title) {
+      const current = parseScopeTitle(body.current_title, 'Title of the current scope');
+      if (scopeKey(current) === scopeKey(title)) throw fail(400, 'The two scopes need different titles.');
+      await writeGuard(client, quoteId, userId);
+      await client.query('UPDATE quotes SET scope_title = $2 WHERE id = $1', [quoteId, current]);
+      await logEvent(client, quoteId, 'scope_renamed', { by: userId, detail: `Untitled → "${current}"` });
+      taken.push(scopeKey(current));
+    }
+    if (taken.includes(scopeKey(title))) throw scopeTaken(title);
+    const created = await insertQuote(client, leadId, { scopeTitle: title, detail: `Scope "${title}"` }, userId);
+    await logEvent(client, quoteId, 'scope_added', { by: userId, detail: `"${title}"` });
+    return created;
+  }).catch(onScopeConflict);
+}
+
+// A title is optional only while the lead has a single scope. A Won / Lost
+// scope keeps its title (it may still get its first one, when a scope is
+// added next to it). Issued versions keep the title they were printed with.
+export async function renameScope(quoteId, body, userId) {
+  await withTransaction(async (client) => {
+    const { lead_id: leadId } = await loadQuote(quoteId, client);
+    const scopes = await lockScopes(client, leadId);
+    const quote = await writeGuard(client, quoteId, userId);
+    if (quote.lead_id !== leadId) throw fail(409, 'This quotation was just moved to another lead. Reload and try again.');
+    if (quote.scope_title && (quote.status === 'won' || quote.status === 'lost')) {
+      throw fail(409, `This scope is marked ${quote.status.toUpperCase()}. Reopen it to rename it.`);
+    }
+    const raw = String(body.title ?? '').trim();
+    if (!raw && scopes.length > 1) throw fail(400, 'This lead has more than one scope, so each needs a title.');
+    const title = raw ? parseScopeTitle(raw) : null;
+    if (title === quote.scope_title) return;
+    if (title && scopes.some((q) => q.id !== quoteId && q.scope_title && scopeKey(q.scope_title) === scopeKey(title))) {
+      throw scopeTaken(title);
+    }
+    await client.query('UPDATE quotes SET scope_title = $2 WHERE id = $1', [quoteId, title]);
+    await logEvent(client, quoteId, 'scope_renamed', {
+      by: userId, detail: `${quote.scope_title ? `"${quote.scope_title}"` : 'Untitled'} → ${title ? `"${title}"` : 'no title'}`
+    });
+  }).catch(onScopeConflict);
+  return getQuote(quoteId);
+}
+
+// Fixes a scope started under the wrong lead. Only a draft that has never
+// gone out (hasGoneOut) can move; anything else stays where it was sent from.
+export async function moveScope(quoteId, body, userId) {
+  const targetId = uuid(body.lead_id, 'Lead');
+  await withTransaction(async (client) => {
+    const current = await loadQuote(quoteId, client);
+    if (current.lead_id === targetId) throw fail(400, 'This scope is already under that lead.');
+    // Both leads locked in id order, so two opposite moves can't deadlock.
+    const { rows: leads } = await client.query(
+      'SELECT id, customer, project FROM quote_leads WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [[current.lead_id, targetId]]
+    );
+    const target = leads.find((l) => l.id === targetId);
+    if (!target) throw fail(404, 'Lead not found');
+    const quote = await writeGuard(client, quoteId, userId);
+    if (quote.lead_id !== current.lead_id) throw fail(409, 'This quotation was just moved. Reload and try again.');
+    if (quote.status !== 'draft' || await hasGoneOut(client, quoteId)) {
+      throw fail(409, 'Only a draft that has never gone out (no export, status change or second version) can be moved. Start a new scope under the right lead instead.');
+    }
+    const { rows: there } = await client.query('SELECT scope_title FROM quotes WHERE lead_id = $1', [targetId]);
+    if (there.length >= MAX_SCOPES) throw tooManyScopes();
+    if (there.length) {
+      if (there.some((q) => !q.scope_title)) {
+        throw fail(409, `The quotation of ${target.customer} – ${target.project} has no scope title yet. Open it and give it one first.`);
+      }
+      if (!quote.scope_title) throw fail(409, 'That lead already has quotations. Give this scope a title first.');
+      if (there.some((q) => scopeKey(q.scope_title) === scopeKey(quote.scope_title))) throw scopeTaken(quote.scope_title);
+    }
+    await client.query('UPDATE quotes SET lead_id = $2, updated_at = now() WHERE id = $1', [quoteId, targetId]);
+    await logEvent(client, quoteId, 'scope_moved', {
+      by: userId, detail: `From ${current.customer} – ${current.project} to ${target.customer} – ${target.project}`
+    });
+  }).catch(onScopeConflict);
+  return getQuote(quoteId);
+}
+
 // ---- edit lease endpoints ----
 
 // Takes (or renews) the lease when it is free, expired or already ours.
@@ -1319,7 +1481,8 @@ export async function releaseLock(quoteId, userId) {
 export async function requestDelete(id, body, userId) {
   const reason = text(body.reason, 'Reason', 1000, { required: true });
   await withTransaction(async (client) => {
-    await writeGuard(client, id, userId);
+    const quote = await writeGuard(client, id, userId);
+    if (quote.status === 'won') throw fail(409, 'A Won quotation can\'t be deleted. Reopen it first if it really was a mistake.');
     await client.query(
       'UPDATE quotes SET delete_requested_by = $2, delete_requested_at = now(), delete_reason = $3 WHERE id = $1',
       [id, userId, reason]

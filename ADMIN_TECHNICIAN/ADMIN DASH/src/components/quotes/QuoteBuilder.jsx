@@ -6,7 +6,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, Save, Plus, Trash2, Copy, ChevronUp, ChevronDown, Search, Package, Wrench, Layers,
   FileDown, FileSpreadsheet, GitBranch, CheckCircle2, XCircle, Send, RotateCcw, Lock, Eye, EyeOff, Loader2,
-  ClipboardList, AlertTriangle, Undo2, MoreHorizontal, Check, History, UserCheck, ShieldCheck, X, ScrollText, Link2
+  ClipboardList, AlertTriangle, Undo2, MoreHorizontal, Check, History, UserCheck, ShieldCheck, X, ScrollText, Link2,
+  Pencil, ArrowRightLeft
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -17,6 +18,7 @@ import {
 import { computeVersion, hasOverride, round2, ROUNDING_STEPS } from './quoteEngine';
 import { formatINR, formatNum, formatDate, formatDateTime, QUOTE_STATUS, smToMarginPct, marginTone, todayKey, HSN_REQUIRED } from './quoteShared';
 import { exportQuotePdf, exportQuoteXlsx, exportQuoteAccountingXlsx } from '../../utils/quoteExport';
+import { AddScopeDialog, ScopeTitleDialog, MoveScopeDialog, ScopeChip } from './quoteScopes';
 
 // Edit lease (backend LOCK_SECONDS = 120): renewed every RENEW_MS while the
 // person has touched the page within IDLE_MS, so an abandoned tab frees the
@@ -42,7 +44,8 @@ const asIssued = (quote, version) => (version.issued_customer ? {
   site_location: version.issued_site_location,
   contact_person: version.issued_contact_person,
   account_manager_name: version.issued_account_manager,
-  account_manager_phone: version.issued_account_manager_phone
+  account_manager_phone: version.issued_account_manager_phone,
+  scope_title: version.issued_scope_title
 } : quote);
 
 const EVENT_LABELS = {
@@ -59,7 +62,10 @@ const EVENT_LABELS = {
   delete_requested: 'Requested deletion',
   delete_cancelled: 'Cancelled the delete request',
   delete_rejected: 'Rejected the delete request',
-  deleted: 'Deleted the quotation'
+  deleted: 'Deleted the quotation',
+  scope_added: 'Added a scope to this lead',
+  scope_renamed: 'Renamed the scope',
+  scope_moved: 'Moved to another lead'
 };
 
 let keySeq = 0;
@@ -78,6 +84,7 @@ const toDoc = (version, quote) => ({
   quote_date: String(version.quote_date).slice(0, 10),
   sm: Number(version.sm),
   rounding_step: Number(version.rounding_step),
+  margin_basis: version.margin_basis,
   notes: version.notes || '',
   terms: version.terms || '',
   delivery_timeline: version.delivery_timeline || '',
@@ -649,7 +656,7 @@ const SectionCard = ({ section, computed, number, globalSm, showCosting, readOnl
 };
 
 // ---- Builder ----
-export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
+export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuote }) => {
   const { showToast } = useApp();
   const [quote, setQuote] = useState(null);
   const [versionMeta, setVersionMeta] = useState(null);
@@ -664,6 +671,8 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
   const [reasonDialog, setReasonDialog] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
+  // 'add' | 'rename' | 'move' (quoteScopes.jsx)
+  const [scopeDialog, setScopeDialog] = useState(null);
   const [showCosting, setShowCosting] = useState(true);
   const [busy, setBusy] = useState(false);
   // Edit lease from the server: { mine, editing: { name, … } | null }.
@@ -862,6 +871,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
   };
 
   const switchVersion = (id) => { if (id !== versionMeta.id && confirmDiscard()) load(id); };
+  const openScope = (id) => { if (id !== quoteId && confirmDiscard()) onOpenQuote(id); };
 
   const newVersion = async () => {
     const n = quote.versions[0].version_no;
@@ -1031,6 +1041,29 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
                 quote.account_manager_name && `AM: ${quote.account_manager_name}`].filter(Boolean).join(' · ') || 'No project details'}
               {quote.created_by_name && <> · created by {quote.created_by_name}</>}
             </p>
+            {(() => {
+              const scopes = quote.scopes || [];
+              const canAdd = !viewerOnly && !pendingDelete && onOpenQuote;
+              const canRename = !viewerOnly && !pendingDelete && !(quote.scope_title && locked);
+              if (scopes.length <= 1 && !quote.scope_title && !canAdd) return null;
+              return (
+                <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                  {(scopes.length > 1 || quote.scope_title) && scopes.map((sc) => (
+                    <ScopeChip key={sc.id} scope={sc} active={sc.id === quoteId} onClick={() => openScope(sc.id)} />
+                  ))}
+                  {canRename && (scopes.length > 1 || quote.scope_title) && (
+                    <button onClick={() => setScopeDialog('rename')} title="Rename this scope"
+                      className="p-1 rounded-lg text-[#667085] hover:text-[#004898] hover:bg-[#EFF5FC]"><Pencil className="w-3.5 h-3.5" /></button>
+                  )}
+                  {canAdd && (
+                    <button onClick={() => setScopeDialog('add')} title="Another quotation for this lead: separate PO, approval or timing"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004898] hover:bg-[#EFF5FC] border border-dashed border-[#B3D1F2] px-2.5 py-1 rounded-full">
+                      <Plus className="w-3 h-3" />Add scope
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {quote.status === 'won' && <p className="text-xs font-semibold text-[#027A48] mt-1">PO {quote.po_number} · {formatDate(quote.po_date)}</p>}
             {quote.status === 'lost' && <p className="text-xs font-semibold text-[#B42318] mt-1">Lost: {quote.lost_reason}</p>}
           </div>
@@ -1118,8 +1151,9 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
                   {!locked && <MenuItem icon={CheckCircle2} tone="text-[#027A48]" onClick={() => setStatusDialog('won')}>Mark Won…</MenuItem>}
                   {!locked && <MenuItem icon={XCircle} tone="text-[#D92D20]" onClick={() => setStatusDialog('lost')}>Mark Lost…</MenuItem>}
                   {locked && <MenuItem icon={RotateCcw} onClick={() => changeStatus({ status: 'sent' })}>Reopen (Under Process)</MenuItem>}
-                  <div className="my-1.5 border-t border-[#F2F4F7]" />
-                  <MenuItem icon={Trash2} tone="text-[#D92D20]" onClick={requestDelete} hint="needs approval">Request deletion…</MenuItem>
+                  {((quote.movable && onOpenQuote) || quote.status !== 'won') && <div className="my-1.5 border-t border-[#F2F4F7]" />}
+                  {quote.movable && onOpenQuote && <MenuItem icon={ArrowRightLeft} onClick={() => setScopeDialog('move')} hint="wrong lead">Move to another lead…</MenuItem>}
+                  {quote.status !== 'won' && <MenuItem icon={Trash2} tone="text-[#D92D20]" onClick={requestDelete} hint="needs approval">Request deletion…</MenuItem>}
                 </>
               )}
             </Menu>
@@ -1362,7 +1396,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
                 </tr>
                 {showCosting && (
                   <tr className="bg-[#F7FEE7] text-[#3F6212]">
-                    <td className="px-4 py-2.5" colSpan={6}>SM — margin over OSP</td>
+                    <td className="px-4 py-2.5" colSpan={6}>{computed.margin_basis === 'supply' ? 'SM — Room Total Price − OSP Supply Total' : 'SM — margin over OSP'}</td>
                     <td className="px-4 py-2.5 text-right tabular-nums">{formatINR(totals.margin)} <span className="text-[11px]">({totals.margin_pct}%)</span></td>
                   </tr>
                 )}
@@ -1395,6 +1429,18 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack }) => {
       {reasonDialog && <ReasonDialog {...reasonDialog} onClose={() => setReasonDialog(null)} />}
       {showTerms && <TermsDialog doc={doc} readOnly={readOnly} onChange={update} onClose={() => setShowTerms(false)} />}
       {showHistory && <HistoryPanel quoteId={quoteId} onClose={() => setShowHistory(false)} />}
+      {scopeDialog === 'add' && (
+        <AddScopeDialog quote={quote} flush={flush} showToast={showToast} onClose={() => setScopeDialog(null)}
+          onAdded={(id) => { setScopeDialog(null); setDirty(false); onOpenQuote(id); }} />
+      )}
+      {scopeDialog === 'rename' && (
+        <ScopeTitleDialog quote={quote} showToast={showToast} onClose={() => setScopeDialog(null)}
+          onSaved={(q) => { setQuote(q); setScopeDialog(null); }} />
+      )}
+      {scopeDialog === 'move' && (
+        <MoveScopeDialog quote={quote} showToast={showToast} onClose={() => setScopeDialog(null)}
+          onMoved={(q) => { setQuote(q); setScopeDialog(null); }} />
+      )}
     </div>
   );
 };

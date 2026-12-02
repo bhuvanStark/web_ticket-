@@ -1,6 +1,6 @@
 // Quotation sharing rules (migration 049): unique customer + project leads,
-// one quotation per lead, one editor at a time, manual versions (a new
-// version locks the old one),
+// one first quotation per lead (more are scopes, quote-scopes.test.js), one
+// editor at a time, manual versions (a new version locks the old one),
 // Super Admin approved deletes and the activity log. Real HTTP server, real
 // PostgreSQL, no mocks — same pattern as project-workspace.test.js.
 import test from 'node:test';
@@ -95,7 +95,7 @@ test('a lead is unique on customer + project, ignoring case and spacing; project
   assert.equal(renameToDup.status, 409);
 });
 
-test('one quotation per lead, visible to every Quote Manager', async () => {
+test('a lead\'s first quotation is shared by every Quote Manager; more come only as scopes', async () => {
   const first = await call('POST', '/', tokens.a, { lead_id: state.leadId });
   assert.equal(first.status, 201);
   state.quoteId = first.json.data.id;
@@ -107,7 +107,7 @@ test('one quotation per lead, visible to every Quote Manager', async () => {
   assert.equal(second.json.details.quote_id, state.quoteId);
 
   const leads = await call('GET', `/leads?search=${encodeURIComponent(customer)}`, tokens.b);
-  assert.equal(leads.json.data.find((l) => l.id === state.leadId).quote_id, state.quoteId);
+  assert.deepEqual(leads.json.data.find((l) => l.id === state.leadId).quotes.map((q) => q.id), [state.quoteId]);
   assert.equal((await call('GET', `/${state.quoteId}`, tokens.b)).status, 200);
   assert.equal((await call('GET', `/${state.quoteId}`, tokens.plain)).status, 403);
 });
@@ -158,6 +158,17 @@ test('a new version locks the previous one and keeps the lead it was made for', 
   assert.equal(reread.quote.customer, `QS Renamed ${suffix}`);
 });
 
+test('SM basis: new versions take supply only, an older version keeps the old rule', async () => {
+  // v1 stands in for a version made before migration 055.
+  await pool.query("UPDATE quote_versions SET margin_basis = 'all' WHERE id = $1", [state.v1]);
+  const versions = (await call('GET', `/${state.quoteId}`, tokens.b)).json.data.versions;
+  assert.deepEqual(versions.map((v) => [v.id, v.margin_basis]), [[state.v2, 'supply'], [state.v1, 'all']]);
+
+  assert.equal((await call('GET', `/${state.quoteId}/versions/${state.v2}`, tokens.b)).json.data.version.margin_basis, 'supply');
+  const listed = (await call('GET', `?search=${encodeURIComponent(suffix)}`, tokens.b)).json.data.find((q) => q.id === state.quoteId);
+  assert.equal(listed.margin_basis, 'supply');
+});
+
 test('Under Process and Won never freeze a version; Won / Lost lock the quotation', async () => {
   const sent = await call('PATCH', `/${state.quoteId}/status`, tokens.b, { status: 'sent' });
   assert.equal(sent.status, 200);
@@ -165,6 +176,7 @@ test('Under Process and Won never freeze a version; Won / Lost lock the quotatio
   const v2 = (await call('GET', `/${state.quoteId}/versions/${state.v2}`, tokens.b)).json.data.version;
   const saved = await call('PUT', `/${state.quoteId}/versions/${state.v2}`, tokens.b, payload(v2.updated_at));
   assert.equal(saved.status, 200, 'still editable while Under Process');
+  assert.equal(saved.json.data.version.margin_basis, 'supply', 'saving never changes the SM basis');
 
   const won = await call('PATCH', `/${state.quoteId}/status`, tokens.b, { status: 'won', po_number: 'PO-9', po_date: '2026-11-11' });
   assert.equal(won.status, 200);

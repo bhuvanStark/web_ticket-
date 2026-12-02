@@ -62,13 +62,18 @@ router.post('/leads', write, handle((req) => quotes.createLead(req.body || {}, m
 router.patch('/leads/:id', write, handle((req) => quotes.updateLead(req.params.id, req.body || {})));
 router.delete('/leads/:id', write, handle((req) => quotes.deleteLead(req.params.id)));
 
-// Quotations — one per lead, shared by every Quote Manager. Writes are
-// blocked while someone else holds the quotation's edit lease.
+// Quotations — one per scope of a lead, shared by every Quote Manager. Writes
+// are blocked while someone else holds the quotation's edit lease.
 router.get('/', handle((req) => quotes.listQuotes(req.query)));
 router.post('/', write, handle((req) => quotes.createQuote(req.body || {}, me(req)), 201));
 router.get('/:id', handle((req) => quotes.getQuote(req.params.id)));
 router.get('/:id/events', handle((req) => quotes.listEvents(req.params.id)));
 router.patch('/:id/status', write, handle((req) => quotes.setQuoteStatus(req.params.id, req.body || {}, me(req))));
+
+// Scopes: more quotations under the same lead (separate PO / approval / timing).
+router.post('/:id/scopes', write, handle((req) => quotes.addScope(req.params.id, req.body || {}, me(req)), 201));
+router.patch('/:id/scope', write, handle((req) => quotes.renameScope(req.params.id, req.body || {}, me(req))));
+router.patch('/:id/lead', write, handle((req) => quotes.moveScope(req.params.id, req.body || {}, me(req))));
 
 // Edit lease (acquire / renew / take over, release)
 router.post('/:id/lock', write, handle((req) => quotes.acquireLock(req.params.id, req.body || {}, me(req))));

@@ -1,22 +1,27 @@
-// Quotations — every quote with its latest version, filterable by status.
-// Opening one shows the builder in place. The Super Admin also decides
-// delete requests here.
+// Quotations — every quote with its latest version, filterable by status and
+// creator. A lead with several scopes shows as one group with a row per
+// scope. Opening one shows the builder in place. The Super Admin also
+// decides delete requests here.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, FileText, Plus, ChevronRight, X, Trash2, ShieldCheck } from 'lucide-react';
+import { Search, FileText, Plus, ChevronRight, ChevronDown, X, Trash2, ShieldCheck, Layers } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { fetchQuotes, approveQuoteDelete, rejectQuoteDelete } from '../../services/quoteApiService';
 import { QuoteBuilder } from './QuoteBuilder';
+import { marginOf } from './quoteEngine';
 import { formatINR, formatDate, QUOTE_STATUS, marginTone } from './quoteShared';
+import { scopeName, useCreators, CreatedBySelect } from './quoteScopes';
 
 const TABS = [['', 'All'], ['draft', 'Draft'], ['sent', 'Under Process'], ['won', 'Won'], ['lost', 'Lost']];
 
 export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNewQuote }) => {
-  const { showToast } = useApp();
+  const { showToast, currentUser } = useApp();
   const [openId, setOpenId] = useState(openQuoteId || null);
   const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState(initialSearch);
   const [status, setStatus] = useState('');
+  const [creator, setCreator] = useState('');
+  const [collapsed, setCollapsed] = useState(() => new Set());
 
   useEffect(() => { if (openQuoteId) setOpenId(openQuoteId); }, [openQuoteId]);
   useEffect(() => { setSearch(initialSearch); }, [initialSearch]);
@@ -26,11 +31,31 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
   }, [showToast]);
   useEffect(() => { if (!openId) load(); }, [openId, load]);
 
+  // "Created by" is the scope's creator: someone else may add Phase 2 to your lead.
+  const creators = useCreators(quotes, 'created_by', 'created_by_name', currentUser?.id);
   const term = search.trim().toLowerCase();
   const matching = useMemo(() => quotes.filter((q) =>
-    !term || [q.customer, q.project, q.project_ref, q.site_location].some((v) => (v || '').toLowerCase().includes(term))
-  ), [quotes, term]);
+    (!creator || q.created_by === creator)
+    && (!term || [q.customer, q.project, q.project_ref, q.site_location, q.scope_title].some((v) => (v || '').toLowerCase().includes(term)))
+  ), [quotes, term, creator]);
   const shown = matching.filter((q) => !status || q.status === status);
+  // Grouped by lead in the order of their most recent scope. `all` is every
+  // scope of the lead, so filtered-out ones can still be counted.
+  const groups = useMemo(() => {
+    const byLead = new Map();
+    for (const q of quotes) byLead.set(q.lead_id, [...(byLead.get(q.lead_id) || []), q]);
+    const out = new Map();
+    for (const q of shown) {
+      if (!out.has(q.lead_id)) out.set(q.lead_id, { lead: q, rows: [], all: byLead.get(q.lead_id) || [q] });
+      out.get(q.lead_id).rows.push(q);
+    }
+    return [...out.values()];
+  }, [quotes, shown]);
+  const toggle = (leadId) => setCollapsed((prev) => {
+    const next = new Set(prev);
+    if (next.has(leadId)) next.delete(leadId); else next.add(leadId);
+    return next;
+  });
   const sumBy = (s) => matching.filter((q) => !s || q.status === s).reduce((n, q) => n + q.grand_total, 0);
   const countBy = (s) => matching.filter((q) => !s || q.status === s).length;
   const deleteRequests = quotes.filter((q) => q.delete_requested_at);
@@ -39,7 +64,7 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
   const decide = async (q, approve) => {
     try {
       if (approve) {
-        if (!window.confirm(`Delete the quotation for ${q.customer} – ${q.project} with all its versions? This cannot be undone.`)) return;
+        if (!window.confirm(`Delete the quotation for ${q.customer} – ${q.project}${q.scope_title ? ` (${q.scope_title})` : ''} with all its versions? This cannot be undone.`)) return;
         await approveQuoteDelete(q.id);
         showToast('Quotation deleted', 'success');
       } else {
@@ -52,8 +77,45 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
     } catch (err) { showToast(err.message, 'error'); }
   };
 
+  const renderRow = (q, nested) => {
+    const price = q.supply_price + q.services_price;
+    const marginPct = marginOf(q, q.margin_basis).margin_pct;
+    const st = QUOTE_STATUS[q.status];
+    return (
+      <tr key={q.id} onClick={() => setOpenId(q.id)} className="group cursor-pointer hover:bg-[#F8FAFC] transition-colors">
+        <td className={`py-3.5 ${nested ? 'pl-11 pr-5' : 'px-5'}`}>
+          {nested ? (
+            <div className="font-bold text-[13px] text-[#172033] truncate max-w-xs">{scopeName(q)}</div>
+          ) : (<>
+            <div className="font-extrabold text-[13px] text-[#172033]">{q.customer}</div>
+            <div className="text-[11px] text-[#667085] truncate max-w-xs">{q.project || q.site_location || '—'}</div>
+          </>)}
+        </td>
+        <td className="px-5 py-3.5 font-mono text-[11px] text-[#475467]">{q.project_ref || <span className="text-[#98A2B3] font-sans">Not set</span>}</td>
+        <td className="px-5 py-3.5">
+          <span className="font-bold text-[#004898] bg-[#EFF5FC] px-2 py-0.5 rounded-md">V{q.version_no}.0</span>
+          <div className="text-[10px] text-[#98A2B3] mt-1">{q.issued_at ? 'Issued' : 'Draft'}</div>
+        </td>
+        <td className="px-5 py-3.5 text-right font-extrabold text-[13px] text-[#172033] tabular-nums">{formatINR(q.grand_total)}</td>
+        <td className={`px-5 py-3.5 text-right font-bold tabular-nums ${marginTone(marginPct)}`}>{price > 0 ? `${marginPct}%` : '—'}</td>
+        <td className="px-5 py-3.5">
+          <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${st.cls}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />{st.label}
+          </span>
+          {q.status === 'won' && q.po_number && <div className="text-[10px] text-[#027A48] mt-1">PO {q.po_number}</div>}
+          {q.delete_requested_at && <div className="text-[10px] font-bold text-[#B42318] mt-1">Deletion pending</div>}
+        </td>
+        <td className="px-5 py-3.5 text-[#667085]">
+          {formatDate(q.version_updated_at)}
+          {q.created_by_name && <div className="text-[10px] text-[#98A2B3]">{q.created_by_name}</div>}
+        </td>
+        <td className="pr-4"><ChevronRight className="w-4 h-4 text-[#D0D5DD] group-hover:text-[#004898]" /></td>
+      </tr>
+    );
+  };
+
   if (openId) {
-    return <QuoteBuilder quoteId={openId} readOnly={readOnly} onBack={() => setOpenId(null)} />;
+    return <QuoteBuilder key={openId} quoteId={openId} readOnly={readOnly} onBack={() => setOpenId(null)} onOpenQuote={setOpenId} />;
   }
 
   return (
@@ -79,7 +141,7 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
             {deleteRequests.map((q) => (
               <li key={q.id} className="px-5 py-3 flex flex-col md:flex-row md:items-center gap-3">
                 <button onClick={() => setOpenId(q.id)} className="flex-1 min-w-0 text-left">
-                  <div className="font-extrabold text-[13px] text-[#172033] truncate">{q.customer} <span className="font-semibold text-[#667085]">– {q.project}</span></div>
+                  <div className="font-extrabold text-[13px] text-[#172033] truncate">{q.customer} <span className="font-semibold text-[#667085]">– {q.project}{q.scope_title ? ` · ${q.scope_title}` : ''}</span></div>
                   <div className="text-[11px] text-[#475467] mt-0.5 break-words">
                     “{q.delete_reason}” · {q.delete_requested_by_name || 'A Quote Manager'} · {formatDate(q.delete_requested_at)} · V{q.version_no}.0 · {formatINR(q.grand_total)}
                   </div>
@@ -119,11 +181,14 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
               </button>
             ))}
           </div>
-          <div className="relative w-full md:w-80">
-            <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customer, project or ref…"
-              className="w-full pl-9 pr-8 py-2 text-xs border border-[#E4E7EC] rounded-lg outline-none focus:border-[#004898]" />
-            {search && <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#98A2B3] hover:text-[#172033]"><X className="w-3.5 h-3.5" /></button>}
+          <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto">
+            <CreatedBySelect value={creator} onChange={setCreator} creators={creators} />
+            <div className="relative w-full md:w-80">
+              <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customer, project, scope or ref…"
+                className="w-full pl-9 pr-8 py-2 text-xs border border-[#E4E7EC] rounded-lg outline-none focus:border-[#004898]" />
+              {search && <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#98A2B3] hover:text-[#172033]"><X className="w-3.5 h-3.5" /></button>}
+            </div>
           </div>
         </div>
 
@@ -150,36 +215,34 @@ export const QuotationsPage = ({ readOnly, openQuoteId, initialSearch = '', onNe
                   <p className="text-sm font-bold text-[#172033] mt-3">{quotes.length ? 'No quotations match' : 'No quotations yet'}</p>
                   {!quotes.length && !readOnly && <p className="text-xs text-[#667085] mt-1">Start from a lead on the Quote Leads page.</p>}
                 </td></tr>
-              ) : shown.map((q) => {
-                const price = q.supply_price + q.services_price;
-                const marginPct = price > 0 ? Math.round(((price - q.supply_osp - q.services_osp) / price) * 10000) / 100 : 0;
-                const st = QUOTE_STATUS[q.status];
+              ) : groups.map(({ lead, rows, all }) => {
+                // A lead with one scope (and no title) stays a single row, as before.
+                if (all.length === 1 && !lead.scope_title) return renderRow(rows[0], false);
+                const open = !collapsed.has(lead.lead_id);
+                const won = all.filter((q) => q.status === 'won').length;
+                const hidden = all.length - rows.length;
                 return (
-                  <tr key={q.id} onClick={() => setOpenId(q.id)} className="group cursor-pointer hover:bg-[#F8FAFC] transition-colors">
-                    <td className="px-5 py-3.5">
-                      <div className="font-extrabold text-[13px] text-[#172033]">{q.customer}</div>
-                      <div className="text-[11px] text-[#667085] truncate max-w-xs">{q.project || q.site_location || '—'}</div>
-                    </td>
-                    <td className="px-5 py-3.5 font-mono text-[11px] text-[#475467]">{q.project_ref || <span className="text-[#98A2B3] font-sans">Not set</span>}</td>
-                    <td className="px-5 py-3.5">
-                      <span className="font-bold text-[#004898] bg-[#EFF5FC] px-2 py-0.5 rounded-md">V{q.version_no}.0</span>
-                      <div className="text-[10px] text-[#98A2B3] mt-1">{q.issued_at ? 'Issued' : 'Draft'}</div>
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-extrabold text-[13px] text-[#172033] tabular-nums">{formatINR(q.grand_total)}</td>
-                    <td className={`px-5 py-3.5 text-right font-bold tabular-nums ${marginTone(marginPct)}`}>{price > 0 ? `${marginPct}%` : '—'}</td>
-                    <td className="px-5 py-3.5">
-                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${st.cls}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />{st.label}
-                      </span>
-                      {q.status === 'won' && q.po_number && <div className="text-[10px] text-[#027A48] mt-1">PO {q.po_number}</div>}
-                      {q.delete_requested_at && <div className="text-[10px] font-bold text-[#B42318] mt-1">Deletion pending</div>}
-                    </td>
-                    <td className="px-5 py-3.5 text-[#667085]">
-                      {formatDate(q.version_updated_at)}
-                      {q.created_by_name && <div className="text-[10px] text-[#98A2B3]">{q.created_by_name}</div>}
-                    </td>
-                    <td className="pr-4"><ChevronRight className="w-4 h-4 text-[#D0D5DD] group-hover:text-[#004898]" /></td>
-                  </tr>
+                  <React.Fragment key={lead.lead_id}>
+                    <tr onClick={() => toggle(lead.lead_id)} className="cursor-pointer bg-[#FAFBFD] hover:bg-[#F5F9FE]">
+                      <td className="px-5 py-3" colSpan={3}>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ChevronDown className={`w-4 h-4 text-[#98A2B3] shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} />
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-[13px] text-[#172033] truncate">{lead.customer}</div>
+                            <div className="text-[11px] text-[#667085] truncate max-w-md">{lead.project}{lead.lead_created_by_name ? ` · by ${lead.lead_created_by_name}` : ''}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3" colSpan={5}>
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#344054]">
+                          <Layers className="w-3.5 h-3.5 text-[#667085]" />{all.length} scope{all.length > 1 ? 's' : ''}
+                          {won > 0 && <span className="text-[#027A48]">· Won {won} of {all.length}</span>}
+                        </span>
+                        {hidden > 0 && <span className="ml-2 text-[11px] text-[#98A2B3]">+{hidden} other scope{hidden > 1 ? 's' : ''} not in this filter</span>}
+                      </td>
+                    </tr>
+                    {open && rows.map((q) => renderRow(q, true))}
+                  </React.Fragment>
                 );
               })}
             </tbody>

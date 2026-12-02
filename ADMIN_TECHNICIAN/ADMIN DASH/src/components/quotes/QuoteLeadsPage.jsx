@@ -1,14 +1,34 @@
 // Quote Leads — the customers/projects Quote Managers build quotations for.
 // Separate from Sales leads; nothing here reads or writes the Sales pipeline.
 // Shared by every Quote Manager: a lead is unique on customer + project and
-// holds one quotation (revisions are versions of it).
-import React, { useCallback, useEffect, useState } from 'react';
+// holds one quotation per scope (revisions are versions of a scope; more
+// scopes are added from an open quotation).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Search, Pencil, Trash2, X, Users, Building2, MapPin, FilePlus2, CheckCircle2, AlertTriangle, FileText, Loader2, ArrowRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { fetchQuoteLeads, createQuoteLead, updateQuoteLead, deleteQuoteLead, createQuote, fetchAccountManagers } from '../../services/quoteApiService';
-import { formatDate, QUOTE_STATUS } from './quoteShared';
+import { formatDate } from './quoteShared';
+import { similarNames } from './catalogShared';
+import { ScopeChip, useCreators, CreatedBySelect } from './quoteScopes';
 
-const LeadFormModal = ({ lead, onClose, onSaved, onShowExisting, showToast }) => {
+const CHIPS_SHOWN = 3;
+
+// Leads of a customer that looks like the one being typed, and which of them
+// have a look-alike project ("Board Room" vs "Boardroom"). The server blocks
+// an exact duplicate (same key as quote_lead_key); a look-alike needs a tick.
+const leadKey = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+function useLookalikes(leads, customer, project, skip) {
+  return useMemo(() => {
+    if (skip || customer.trim().length < 2) return { sameCustomer: [], similar: new Set(), exact: null };
+    const sameCustomer = similarNames(customer, leads.map((l) => ({ ...l, name: l.customer })));
+    const similar = new Set(project.trim().length < 2 ? []
+      : similarNames(project, sameCustomer.map((l) => ({ ...l, name: l.project }))).map((l) => l.id));
+    const exact = sameCustomer.find((l) => leadKey(l.customer) === leadKey(customer) && leadKey(l.project) === leadKey(project)) || null;
+    return { sameCustomer: sameCustomer.slice(0, 6), similar, exact };
+  }, [leads, customer, project, skip]);
+}
+
+const LeadFormModal = ({ lead, leads, onClose, onSaved, onShowExisting, onOpenLead, showToast }) => {
   const isEdit = Boolean(lead?.id);
   const [form, setForm] = useState({
     customer: lead?.customer || '', project: lead?.project || '', site_location: lead?.site_location || '',
@@ -20,12 +40,20 @@ const LeadFormModal = ({ lead, onClose, onSaved, onShowExisting, showToast }) =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [existingId, setExistingId] = useState(null);
-  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setError(''); setExistingId(null); };
+  const [differentProject, setDifferentProject] = useState(false);
+  const set = (k) => (e) => {
+    setForm((f) => ({ ...f, [k]: e.target.value })); setError(''); setExistingId(null);
+    if (k === 'customer' || k === 'project') setDifferentProject(false);
+  };
+  const { sameCustomer, similar, exact } = useLookalikes(leads, form.customer, form.project, isEdit);
+  const needsTick = Boolean(exact) || (similar.size > 0 && !differentProject);
 
   const save = async (e) => {
     e.preventDefault();
     if (!form.customer.trim()) return setError('Customer is required');
     if (!form.project.trim()) return setError('Project is required');
+    if (exact) return setError('This lead already exists. Open it instead.');
+    if (needsTick) return setError('A lead with a similar project already exists. Open it, or tick "This is a different project".');
     setBusy(true);
     try {
       const saved = isEdit ? await updateQuoteLead(lead.id, form) : await createQuoteLead(form);
@@ -81,6 +109,34 @@ const LeadFormModal = ({ lead, onClose, onSaved, onShowExisting, showToast }) =>
               )}
             </div>
           </div>
+          {sameCustomer.length > 0 && (
+            <div className="rounded-xl border border-[#FEDF89] bg-[#FFFAEB] p-3 space-y-2">
+              <p className="text-[11px] font-bold text-[#B54708]">
+                {sameCustomer.length === 1 ? 'This customer already has a lead.' : `This customer already has ${sameCustomer.length} leads.`} Is it one of these?
+                <span className="font-semibold text-[#7A2E0E]"> For a separate PO on the same project, open it and use <b>+ Add scope</b>.</span>
+              </p>
+              <ul className="space-y-1">
+                {sameCustomer.map((l) => (
+                  <li key={l.id} className="flex items-center gap-2 text-[11px]">
+                    {similar.has(l.id) && <AlertTriangle className="w-3.5 h-3.5 text-[#DC6803] shrink-0" />}
+                    <span className={`flex-1 min-w-0 truncate ${similar.has(l.id) ? 'font-bold text-[#172033]' : 'text-[#475467]'}`}>
+                      {l.customer} – {l.project}
+                      <span className="text-[#98A2B3] font-normal"> · {l.quote_count ? `${l.quote_count} scope${l.quote_count > 1 ? 's' : ''}` : 'no quotation'}</span>
+                    </span>
+                    <button type="button" onClick={() => onOpenLead(l)} className="shrink-0 font-bold text-[#004898] hover:underline inline-flex items-center gap-0.5">Open<ArrowRight className="w-3 h-3" /></button>
+                  </li>
+                ))}
+              </ul>
+              {exact ? (
+                <p className="text-[11px] font-bold text-[#B42318] pt-1">“{exact.customer} – {exact.project}” already exists. Open it instead.</p>
+              ) : similar.size > 0 && (
+                <label className="flex items-center gap-2 text-[11px] font-bold text-[#344054] pt-1">
+                  <input type="checkbox" checked={differentProject} onChange={(e) => { setDifferentProject(e.target.checked); setError(''); }} className="accent-[#004898]" />
+                  This is a different project
+                </label>
+              )}
+            </div>
+          )}
           {error && (
             <div className="text-xs font-semibold text-[#DC2626] flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -94,7 +150,7 @@ const LeadFormModal = ({ lead, onClose, onSaved, onShowExisting, showToast }) =>
           )}
           <div className="pt-3 border-t border-[#E4E7EC] flex justify-end gap-3">
             <button type="button" onClick={onClose} disabled={busy} className="btn btn-secondary">Cancel</button>
-            <button type="submit" disabled={busy} className="btn btn-primary disabled:opacity-70"><CheckCircle2 className="w-4 h-4" />{busy ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Lead'}</button>
+            <button type="submit" disabled={busy || needsTick} className="btn btn-primary disabled:opacity-70"><CheckCircle2 className="w-4 h-4" />{busy ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Lead'}</button>
           </div>
         </form>
       </div>
@@ -103,13 +159,15 @@ const LeadFormModal = ({ lead, onClose, onSaved, onShowExisting, showToast }) =>
 };
 
 export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
-  const { showToast } = useApp();
+  const { showToast, currentUser } = useApp();
   const [leads, setLeads] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [modal, setModal] = useState(null);
   const [creatingFor, setCreatingFor] = useState(null);
   const [highlight, setHighlight] = useState(null);
+  const [creator, setCreator] = useState('');
+  const creators = useCreators(leads, 'created_by', 'created_by_name', currentUser?.id);
 
   const load = useCallback(async () => {
     try { setLeads(await fetchQuoteLeads()); } catch (err) { showToast(err.message, 'error'); } finally { setLoading(false); }
@@ -119,7 +177,8 @@ export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
   const term = search.trim().toLowerCase();
   const filtered = highlight
     ? leads.filter((l) => l.id === highlight)
-    : leads.filter((l) => !term || [l.customer, l.project, l.site_location].some((v) => (v || '').toLowerCase().includes(term)));
+    : leads.filter((l) => (!creator || l.created_by === creator)
+      && (!term || [l.customer, l.project, l.site_location, ...l.quotes.map((q) => q.scope_title)].some((v) => (v || '').toLowerCase().includes(term))));
   const totalQuotes = leads.reduce((n, l) => n + l.quote_count, 0);
   const totalWon = leads.reduce((n, l) => n + l.won_count, 0);
 
@@ -181,10 +240,13 @@ export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
 
       <div className="card bg-white border border-[#E4E7EC] shadow-xs overflow-hidden">
         <div className="p-4 border-b border-[#F2F4F7]">
-          <div className="relative w-full sm:w-96">
-            <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input value={search} onChange={(e) => { setSearch(e.target.value); setHighlight(null); }} placeholder="Search customer, project or site…"
-              className="w-full pl-9 pr-3 py-2 text-xs border border-[#E4E7EC] rounded-lg outline-none focus:border-[#004898]" />
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative w-full sm:w-96">
+              <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input value={search} onChange={(e) => { setSearch(e.target.value); setHighlight(null); }} placeholder="Search customer, project, site or scope…"
+                className="w-full pl-9 pr-3 py-2 text-xs border border-[#E4E7EC] rounded-lg outline-none focus:border-[#004898]" />
+            </div>
+            <CreatedBySelect value={creator} onChange={(v) => { setCreator(v); setHighlight(null); }} creators={creators} />
           </div>
           {highlight && (
             <button onClick={() => setHighlight(null)} className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-bold text-[#004898] bg-[#EFF5FC] px-2.5 py-1 rounded-full">
@@ -229,17 +291,24 @@ export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
                     {lead.site_location ? <span className="inline-flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-[#98A2B3]" />{lead.site_location}</span> : '—'}
                   </td>
                   <td className="px-5 py-3.5">
-                    {lead.quote_id ? (
-                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${QUOTE_STATUS[lead.quote_status].cls}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${QUOTE_STATUS[lead.quote_status].dot}`} />{QUOTE_STATUS[lead.quote_status].label}
-                      </span>
+                    {lead.quotes.length ? (
+                      <div className="flex flex-wrap items-center gap-1.5 max-w-sm">
+                        {lead.quotes.slice(0, CHIPS_SHOWN).map((q) => (
+                          <ScopeChip key={q.id} scope={q} onClick={() => onOpenQuote(q.id)} />
+                        ))}
+                        {lead.quotes.length > CHIPS_SHOWN && (
+                          <button onClick={() => onOpenQuote(lead.quotes[CHIPS_SHOWN].id)} className="text-[11px] font-bold text-[#667085] hover:text-[#004898]">
+                            +{lead.quotes.length - CHIPS_SHOWN} more
+                          </button>
+                        )}
+                      </div>
                     ) : <span className="text-[#98A2B3]">None yet</span>}
                   </td>
                   <td className="px-5 py-3.5 text-[#667085]">{formatDate(lead.last_quote_at || lead.updated_at)}</td>
                   <td className="px-5 py-3.5">
                     <div className="flex items-center justify-end gap-1.5">
-                      {lead.quote_id ? (
-                        <button onClick={() => onOpenQuote(lead.quote_id)}
+                      {lead.quotes.length ? (
+                        <button onClick={() => onOpenQuote(lead.quotes[0].id)}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#004898] bg-[#EFF5FC] hover:bg-[#DCEBFB] px-3 py-1.5 rounded-lg">
                           <FileText className="w-3.5 h-3.5" />Open Quotation
                         </button>
@@ -251,7 +320,7 @@ export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
                       )}
                       {!readOnly && (<>
                         <button onClick={() => setModal({ lead })} title="Edit" className="p-1.5 rounded-lg text-[#475467] hover:bg-white hover:text-[#004898] border border-transparent hover:border-[#E4E7EC]"><Pencil className="w-3.5 h-3.5" /></button>
-                        {!lead.quote_id && <button onClick={() => remove(lead)} title="Delete" className="p-1.5 rounded-lg text-[#475467] hover:bg-white hover:text-[#D92D20] border border-transparent hover:border-[#E4E7EC]"><Trash2 className="w-3.5 h-3.5" /></button>}
+                        {!lead.quotes.length && <button onClick={() => remove(lead)} title="Delete" className="p-1.5 rounded-lg text-[#475467] hover:bg-white hover:text-[#D92D20] border border-transparent hover:border-[#E4E7EC]"><Trash2 className="w-3.5 h-3.5" /></button>}
                       </>)}
                     </div>
                   </td>
@@ -263,8 +332,13 @@ export const QuoteLeadsPage = ({ readOnly, onOpenQuote }) => {
       </div>
 
       {modal && (
-        <LeadFormModal lead={modal.lead} onClose={() => setModal(null)} onSaved={() => { setModal(null); load(); }} showToast={showToast}
-          onShowExisting={(id) => { setModal(null); setSearch(''); setHighlight(id); load(); }} />
+        <LeadFormModal lead={modal.lead} leads={leads} onClose={() => setModal(null)} onSaved={() => { setModal(null); load(); }} showToast={showToast}
+          onShowExisting={(id) => { setModal(null); setSearch(''); setHighlight(id); load(); }}
+          onOpenLead={(l) => {
+            setModal(null);
+            if (l.quotes.length) onOpenQuote(l.quotes[0].id);
+            else { setSearch(''); setCreator(''); setHighlight(l.id); }
+          }} />
       )}
     </div>
   );

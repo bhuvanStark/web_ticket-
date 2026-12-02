@@ -6,6 +6,7 @@
 //   SM          = the line's sm_override, else the quote's SM
 //   Amount      = qty × unit price;  GST = amount × gst_rate%
 //   Margin ₹    = amount − qty × OSP
+//   SM (quote)  = see marginOf: supply only, or (older versions) everything
 
 export const ROUNDING_STEPS = [1, 10, 100, 1000];
 
@@ -62,20 +63,38 @@ function addLine(totals, line, calc) {
   totals.gst_total += calc.gst;
 }
 
-function finish(totals) {
-  const out = Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, round2(v)]));
-  const price = out.supply_price + out.services_price;
-  const osp = out.supply_osp + out.services_osp;
-  out.subtotal = round2(price);
-  out.grand_total = round2(price + out.gst_total);
-  out.margin = round2(price - osp);
-  out.margin_pct = price > 0 ? round2(((price - osp) / price) * 100) : 0;
-  return out;
+// The quote's SM (margin over OSP), by the version's margin_basis:
+//   'supply' — Room Total Price − OSP Supply Total, as a % of the Room Total
+//              Price; services (OSP Services, Professional Service) are left
+//              out. Every version created from migration 055 on.
+//   'all'    — every price − every OSP, as a % of all prices. Versions that
+//              existed before 055 keep it, so their SM never shifts.
+// margin_base is the price the % is taken of, so room totals can be summed.
+export const MARGIN_BASES = ['supply', 'all'];
+export function marginOf(totals, basis) {
+  const supplyOnly = basis === 'supply';
+  const price = num(totals.supply_price) + (supplyOnly ? 0 : num(totals.services_price));
+  const osp = num(totals.supply_osp) + (supplyOnly ? 0 : num(totals.services_osp));
+  return {
+    margin: round2(price - osp),
+    margin_pct: price > 0 ? round2(((price - osp) / price) * 100) : 0,
+    margin_base: round2(price)
+  };
 }
 
-// version: { sm, rounding_step, sections: [{ lines: [...] }] }
+function finish(totals, basis) {
+  const out = Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, round2(v)]));
+  const price = out.supply_price + out.services_price;
+  out.subtotal = round2(price);
+  out.grand_total = round2(price + out.gst_total);
+  return { ...out, ...marginOf(out, basis) };
+}
+
+// version: { sm, rounding_step, margin_basis, sections: [{ lines: [...] }] }
+// A version without margin_basis (not from the server) keeps the old SM.
 export function computeVersion(version) {
   const settings = { sm: version.sm, rounding_step: version.rounding_step };
+  const basis = version.margin_basis === 'supply' ? 'supply' : 'all';
   const grand = emptyTotals();
   const sections = (version.sections || []).map((section) => {
     const totals = emptyTotals();
@@ -85,7 +104,7 @@ export function computeVersion(version) {
       addLine(grand, line, calc);
       return { ...line, calc };
     });
-    return { ...section, lines, totals: finish(totals) };
+    return { ...section, lines, totals: finish(totals, basis) };
   });
-  return { sections, totals: finish(grand) };
+  return { sections, totals: finish(grand, basis), margin_basis: basis };
 }

@@ -78,6 +78,10 @@ export const fetchQuotes = (params) => call(`/${qs(params)}`, { operation: 'load
 export const createQuote = (leadId) => call('/', { method: 'POST', body: { lead_id: leadId }, operation: 'create quotation' });
 export const fetchQuote = (id) => call(`/${id}`, { operation: 'load quotation' });
 export const setQuoteStatus = (id, body) => call(`/${id}/status`, { method: 'PATCH', body, operation: 'update status' });
+export const addQuoteScope = (id, title, currentTitle) =>
+  call(`/${id}/scopes`, { method: 'POST', body: { title, current_title: currentTitle }, operation: 'add scope' });
+export const renameQuoteScope = (id, title) => call(`/${id}/scope`, { method: 'PATCH', body: { title }, operation: 'rename scope' });
+export const moveQuoteScope = (id, leadId) => call(`/${id}/lead`, { method: 'PATCH', body: { lead_id: leadId }, operation: 'move scope' });
 export const createQuoteVersion = (id) => call(`/${id}/versions`, { method: 'POST', operation: 'create version' });
 export const fetchQuoteVersion = (id, versionId) => call(`/${id}/versions/${versionId}`, { operation: 'load version' });
 export const saveQuoteVersion = (id, versionId, body) =>

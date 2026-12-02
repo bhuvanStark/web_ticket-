@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeLine, computeVersion, roundUpToStep } from '../services/quoteEngine.js';
+import { computeLine, computeVersion, roundUpToStep, marginOf } from '../services/quoteEngine.js';
 import { parseVersionPayload, parseImportRows, parseStatus, parseItem, parseLead, HSN_REQUIRED } from '../services/quoteService.js';
 
 const status400 = (fn, re) => assert.throws(fn, (err) => err.status === 400 && (!re || re.test(err.message)));
@@ -48,6 +48,61 @@ test('version totals split supply and services like the summary sheet', () => {
   assert.equal(totals.gst_total, 406.8);
   assert.equal(totals.grand_total, 2666.8);
   assert.equal(totals.margin, 1110);
+});
+
+// SM on supply only (migration 055): Room Total Price − OSP Supply Total.
+const smExample = (margin_basis) => computeVersion({
+  sm: 0.85, rounding_step: 100, margin_basis,
+  sections: [
+    { lines: [
+      { line_type: 'supply', qty: 1, osp_unit: 30020, price_override: 47500, gst_rate: 18 },
+      { line_type: 'service', qty: 1, osp_unit: 5000, price_override: 8000, gst_rate: 18 }
+    ] },
+    { kind: 'ppm', lines: [{ line_type: 'service', qty: 1, osp_unit: 1000, price_override: 4000, gst_rate: 18 }] }
+  ]
+});
+
+test('supply basis: SM = Room Total Price − OSP Supply Total, % of the Room Total Price', () => {
+  const { totals, sections, margin_basis } = smExample('supply');
+  assert.equal(margin_basis, 'supply');
+  // ₹47,500 − ₹30,020 = ₹17,480 (36.80%); services and PMC are left out.
+  assert.equal(totals.margin, 17480);
+  assert.equal(totals.margin_pct, 36.8);
+  assert.equal(totals.margin_base, 47500);
+  assert.equal(sections[0].totals.margin, 17480);
+  // A services-only room has no supply → SM 0.
+  assert.deepEqual([sections[1].totals.margin, sections[1].totals.margin_pct], [0, 0]);
+  // Prices and totals are the same whichever basis.
+  const old = smExample('all').totals;
+  for (const key of ['supply_price', 'services_price', 'subtotal', 'gst_total', 'grand_total']) assert.equal(totals[key], old[key], key);
+});
+
+test('older versions keep the old SM: all prices − all OSP; no basis = old rule', () => {
+  for (const basis of ['all', undefined, 'anything']) {
+    const { totals, margin_basis } = smExample(basis);
+    assert.equal(margin_basis, 'all');
+    // (47,500 + 8,000 + 4,000) − (30,020 + 5,000 + 1,000) = 23,480 of 59,500
+    assert.equal(totals.margin, 23480);
+    assert.equal(totals.margin_pct, 39.46);
+  }
+});
+
+test('marginOf works on stored version totals (the quotations list)', () => {
+  const stored = { supply_osp: 30020, supply_price: 47500, services_osp: 6000, services_price: 12000 };
+  assert.equal(marginOf(stored, 'supply').margin_pct, 36.8);
+  assert.equal(marginOf(stored, 'all').margin_pct, 39.46);
+  assert.equal(marginOf({ ...stored, supply_price: 0, supply_osp: 0 }, 'supply').margin_pct, 0);
+});
+
+test('the Admin Dash copy of the quote engine is identical', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const backend = await readFile(new URL('../services/quoteEngine.js', import.meta.url), 'utf8');
+  const frontend = await readFile(new URL('../../ADMIN_TECHNICIAN/ADMIN DASH/src/components/quotes/quoteEngine.js', import.meta.url), 'utf8')
+    .catch(() => null);
+  if (frontend == null) return; // backend deployed on its own
+  // Only the 3-line header comment differs.
+  const body = (src) => src.split('\n').slice(3).join('\n');
+  assert.equal(body(frontend), body(backend));
 });
 
 const validVersion = { sm: 0.85, rounding_step: 100, quote_date: '2026-10-04', sections: [] };

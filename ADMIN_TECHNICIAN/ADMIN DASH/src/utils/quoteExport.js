@@ -69,11 +69,13 @@ const managerLine = (quote) => [quote.account_manager_name, quote.account_manage
 const sectionLabel = (section) => section.name || (section.kind === 'ppm' ? PMC_LABEL : 'Untitled solution');
 const lineLabel = (line) => [line.model_name, line.series && `(${line.series})`].filter(Boolean).join(' ');
 const slug = (s) => String(s || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '');
-// Tasktel_<Customer>_<Project>_Proposal_v<Version>_<DD-MM-YY> (quote date).
+// A lead with more than one scope prints the scope after the project.
+const projectLabel = (quote) => [quote.project, quote.scope_title].filter(Boolean).join(' · ');
+// Tasktel_<Customer>_<Project>[_<Scope>]_Proposal_v<Version>_<DD-MM-YY> (quote date).
 const fileBase = (quote, version) => {
   const [y, m, d] = dateParts(version.quote_date);
   const date = y && m && d ? `${String(d).padStart(2, '0')}-${String(m).padStart(2, '0')}-${String(y).slice(-2)}` : '';
-  return ['Tasktel', slug(quote.customer) || 'Customer', slug(quote.project), 'Proposal', `v${verLabel(version)}`, date]
+  return ['Tasktel', slug(quote.customer) || 'Customer', slug(quote.project), slug(quote.scope_title), 'Proposal', `v${verLabel(version)}`, date]
     .filter(Boolean).join('_');
 };
 
@@ -128,18 +130,24 @@ function sectionFigures(section) {
   return {
     supply_osp: t.supply_osp, supply_price: t.supply_price, supply_gst: r2(supplyGst),
     services_osp: t.services_osp, services_price: t.services_price, services_gst: r2(servicesGst),
-    subtotal: t.subtotal, gst_total: t.gst_total, grand_total: t.grand_total, margin: t.margin, margin_pct: t.margin_pct
+    subtotal: t.subtotal, gst_total: t.gst_total, grand_total: t.grand_total,
+    margin: t.margin, margin_pct: t.margin_pct, margin_base: t.margin_base
   };
 }
 function sumFigures(list) {
-  const keys = ['supply_osp', 'supply_price', 'supply_gst', 'services_osp', 'services_price', 'services_gst', 'subtotal', 'gst_total', 'grand_total', 'margin'];
+  const keys = ['supply_osp', 'supply_price', 'supply_gst', 'services_osp', 'services_price', 'services_gst', 'subtotal', 'gst_total', 'grand_total', 'margin', 'margin_base'];
   const out = Object.fromEntries(keys.map((k) => [k, r2(list.reduce((sum, f) => sum + f[k], 0))]));
-  out.margin_pct = out.subtotal > 0 ? r2((out.margin / out.subtotal) * 100) : 0;
+  out.margin_pct = out.margin_base > 0 ? r2((out.margin / out.margin_base) * 100) : 0;
   return out;
 }
 
+// SM label by the version's margin basis (quoteEngine.js marginOf): newer
+// versions take supply only, older ones every price − every OSP.
+const supplyOnlySm = (computed) => computed.margin_basis === 'supply';
+const smLabel = (computed) => (supplyOnlySm(computed) ? 'SM (Room Total − OSP Supply)' : 'SM (Price − OSP)');
+
 // The 7-line totals block (point 5); internal adds OSP totals and SM.
-const totalsBlock = (f, { internal, supply = true }) => [
+const totalsBlock = (f, { internal, supply = true, sm = 'SM (Price − OSP)' }) => [
   ...(supply ? [['Supply Total', f.supply_price, 'key'], ['Supply GST', f.supply_gst]] : []),
   ['Service Total', f.services_price, 'key'],
   ['Service GST', f.services_gst],
@@ -149,7 +157,7 @@ const totalsBlock = (f, { internal, supply = true }) => [
   ...(internal ? [
     ...(supply ? [['OSP Supply Total', f.supply_osp, 'osp']] : []),
     ['OSP Service Total', f.services_osp, 'osp'],
-    [`SM (Price − OSP) · ${f.margin_pct}%`, f.margin, 'osp']
+    [`${sm} · ${f.margin_pct}%`, f.margin, 'osp']
   ] : [])
 ];
 
@@ -193,7 +201,7 @@ export function exportQuotePdf({ quote, version, computed }, { internal = false,
   const figures = computed.sections.map(sectionFigures);
   const grand = sumFigures(figures);
 
-  const blockRows = (f, opts) => totalsBlock(f, { internal, ...opts }).map(([label, value, tone]) =>
+  const blockRows = (f, opts) => totalsBlock(f, { internal, sm: smLabel(computed), ...opts }).map(([label, value, tone]) =>
     `<tr class="tot ${tone || ''}"><td colspan="${cols - 1}" class="r">${esc(label)}</td><td class="r">${tone === 'grand' ? '₹ ' : ''}${money(value)}</td></tr>`
   ).join('');
 
@@ -373,7 +381,7 @@ export function exportQuotePdf({ quote, version, computed }, { internal = false,
       <div class="box"><div class="label">Customer</div><div class="kv">
         <span>Customer</span><span>${esc(quote.customer)}</span>
         ${quote.contact_person ? `<span>Contact</span><span>${esc(quote.contact_person)}</span>` : ''}
-        <span>Project</span><span>${esc(quote.project || '—')}</span>
+        <span>Project</span><span>${esc(projectLabel(quote) || '—')}</span>
         <span>Site</span><span>${esc(quote.site_location || '—')}</span>
       </div></div>
       <div class="box"><div class="label">Quotation</div><div class="kv">
@@ -405,14 +413,14 @@ export function exportQuotePdf({ quote, version, computed }, { internal = false,
           ${internal ? '<td colspan="2" class="osp"></td>' : ''}
           <td>Taxes</td><td colspan="2" class="r">${money(grand.gst_total)}</td></tr>
         <tr class="grand"><td colspan="${leftSpan}">Grand Total (All Inclusive)</td><td colspan="3" class="r">₹ ${money(grand.grand_total)}</td></tr>
-        ${internal ? `<tr class="sm"><td colspan="3">SM — margin over OSP (${grand.margin_pct}%)</td><td colspan="2" class="r ${grand.margin < 0 ? 'neg' : ''}">${money(grand.margin)}</td><td colspan="${summaryCols - 5}"></td></tr>` : ''}
+        ${internal ? `<tr class="sm"><td colspan="3">${supplyOnlySm(computed) ? 'SM — Room Total − OSP Supply' : 'SM — margin over OSP'} (${grand.margin_pct}%)</td><td colspan="2" class="r ${grand.margin < 0 ? 'neg' : ''}">${money(grand.margin)}</td><td colspan="${summaryCols - 5}"></td></tr>` : ''}
       </tbody>
     </table>
     <div class="words">Amount in words: <b>${esc(amountInWords(grand.grand_total))}</b></div>
 
     <div class="h2">Bill of Materials</div>
     ${sectionTables}
-    <table class="lines grand-block"><tbody>${totalsBlock(grand, { internal }).map(([label, value, tone]) =>
+    <table class="lines grand-block"><tbody>${totalsBlock(grand, { internal, sm: smLabel(computed) }).map(([label, value, tone]) =>
       `<tr class="tot ${tone || ''}"><td class="r">${esc(label)}</td><td class="r" style="width:120px">${tone === 'grand' ? '₹ ' : ''}${money(value)}</td></tr>`).join('')}
     </tbody></table>
     ${highlighted.size ? `<div class="legend">${highlighted.has('scope') ? '<span><i class="sw scope"></i>Client Scope — to be provided by the client</span>' : ''}${highlighted.has('zero') ? '<span><i class="sw zero"></i>Qty 0 — shown for reference, not included in the total</span>' : ''}</div>` : ''}
@@ -546,7 +554,7 @@ function writeHeader(workbook, sheet, { quote, version }, { labelCol, valueEnd, 
     cell.font = { size: 8, bold: i === 0, color: { argb: i === 0 ? 'FF0F172A' : 'FF64748B' } };
   });
   const meta = [
-    ['Project:', quote.project || title],
+    ['Project:', projectLabel(quote) || title],
     ['Customer:', quote.customer],
     ['Date:', fmtDate(version.quote_date)],
     ['Ver:', verLabel(version)],
@@ -709,7 +717,9 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
     if (internal) {
       if (supply) block('ospSupply', 'OSP Supply Total', sumOf(L('OSP Total'), ranges.supply), f.supply_osp, 'osp');
       block('ospService', 'OSP Service Total', sumOf(L('OSP Total'), ranges.service), f.services_osp, 'osp');
-      block('margin', 'SM (Price − OSP)', `${refs.subtotal}-(${plus('ospSupply', 'ospService')})`, f.margin, 'osp');
+      block('margin', smLabel(computed), supplyOnlySm(computed)
+        ? `${plus('supply')}-${plus('ospSupply')}`
+        : `${refs.subtotal}-(${plus('ospSupply', 'ospService')})`, f.margin, 'osp');
     }
     return refs;
   });
@@ -727,7 +737,7 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
   sheet.getRow(r).getCell(1).value = 'QUOTATION TOTAL';
   styleRange(sheet, r, 1, last, { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: fill(HEAD), border: BOX });
   const totals = {};
-  const rows = totalsBlock(grand, { internal }).map(([label, value, tone], i) => [
+  const rows = totalsBlock(grand, { internal, sm: smLabel(computed) }).map(([label, value, tone], i) => [
     ['supply', 'supplyGst', 'service', 'serviceGst', 'subtotal', 'gst', 'grand', 'ospSupply', 'ospService', 'margin'][i], label, value, tone]);
   for (const [key, label, value, tone] of rows) {
     r += 1;
@@ -736,7 +746,7 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
     const formula = key === 'subtotal' ? `${totals.supply}+${totals.service}`
       : key === 'gst' ? `${totals.supplyGst}+${totals.serviceGst}`
       : key === 'grand' ? `${totals.subtotal}+${totals.gst}`
-      : key === 'margin' ? `${totals.subtotal}-(${totals.ospSupply}+${totals.ospService})`
+      : key === 'margin' ? (supplyOnlySm(computed) ? `${totals.supply}-${totals.ospSupply}` : `${totals.subtotal}-(${totals.ospSupply}+${totals.ospService})`)
       : sumRefs(key);
     row.getCell(totalCol).value = fx(formula, value);
     row.getCell(totalCol).numFmt = INR_FMT;
@@ -914,9 +924,11 @@ function writeSummarySheet(workbook, sheet, data, internal, sectionRefs, headerC
   if (internal) {
     r += 2;
     const row = sheet.getRow(r);
-    row.getCell(C.desc).value = `SM (margin over OSP) · universal SM ${version.sm}`;
+    row.getCell(C.desc).value = `${supplyOnlySm(computed) ? 'SM (Room Total − OSP Supply)' : 'SM (margin over OSP)'} · universal SM ${version.sm}`;
     sheet.mergeCells(r, C.ospSU, r, C.ospST);
-    row.getCell(C.ospSU).value = fx(`${letter(C.sU)}${grandRow}-${letter(C.ospSU)}${grandRow}`, grand.margin);
+    row.getCell(C.ospSU).value = fx(supplyOnlySm(computed)
+      ? `${sumCol(C.sT, dataRows.all)}-${sumCol(C.ospST, dataRows.all)}`
+      : `${letter(C.sU)}${grandRow}-${letter(C.ospSU)}${grandRow}`, grand.margin);
     row.getCell(C.ospSU).numFmt = INR_FMT;
     row.getCell(C.sU).value = grand.margin_pct / 100;
     row.getCell(C.sU).numFmt = '0.00%';
