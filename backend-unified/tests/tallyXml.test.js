@@ -57,6 +57,19 @@ test('no round off ledger → exact total; delivery note carries no GST', () => 
   assert.equal(dc.total, 2001);
 });
 
+test('GST goes on the Sales Invoice only; SO / Proforma / DC need no tax ledgers or place of supply', () => {
+  const noTax = { ...settings, ledger_cgst: '', ledger_sgst: '', ledger_igst: '' };
+  for (const kind of ['sales_order', 'proforma', 'delivery_note']) {
+    const lines = kind === 'proforma' ? [goods(), service()] : [goods()];
+    const v = voucher({ kind, place_of_supply: null });
+    assert.equal(computeVoucher(v, lines, settings).tax, 0, kind);
+    assert.deepEqual(voucherProblems(v, lines, noTax), [], kind);
+    assert.doesNotMatch(buildVoucherXml(v, lines, settings), /Output [CSI]GST/, kind);
+  }
+  assert.ok(voucherProblems(voucher(), [goods()], noTax).some((p) => /CGST and SGST/.test(p)));
+  assert.match(buildVoucherXml(voucher({ kind: 'proforma' }), [goods()], settings), /<ISINVOICE>Yes<\/ISINVOICE>/);
+});
+
 test('problems list everything Tally would reject', () => {
   assert.deepEqual(voucherProblems(voucher(), [goods(), service()], settings), []);
   const bad = voucherProblems(voucher({ party_ledger: null, voucher_type: null, place_of_supply: null }),

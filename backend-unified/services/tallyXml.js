@@ -11,11 +11,13 @@
 // credit = ISDEEMEDPOSITIVE No + positive AMOUNT. On a sale the party is
 // debited the total; sales, tax and (upward) round off are credited.
 
+// GST goes on the Sales Invoice only (Accounts' rule): Sales Order, Proforma
+// and DC are entered in Tally without tax ledgers.
 export const VOUCHER_KINDS = {
-  sales_order: { label: 'Sales Order', services: false, taxed: true, roundOff: false },
-  proforma: { label: 'Proforma', services: true, taxed: true, roundOff: true },
-  delivery_note: { label: 'Delivery Note (DC)', services: false, taxed: false, roundOff: false },
-  invoice: { label: 'Sales Invoice', services: true, taxed: true, roundOff: true }
+  sales_order: { label: 'Sales Order', services: false, taxed: false, roundOff: false, isInvoice: false },
+  proforma: { label: 'Proforma', services: true, taxed: false, roundOff: true, isInvoice: true },
+  delivery_note: { label: 'Delivery Note (DC)', services: false, taxed: false, roundOff: false, isInvoice: false },
+  invoice: { label: 'Sales Invoice', services: true, taxed: true, roundOff: true, isInvoice: true }
 };
 
 const round2 = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -186,7 +188,7 @@ export function buildVoucherXml(voucher, lines, settings) {
     + tag('NARRATION', voucher.narration)
     + tag('PERSISTEDVIEW', view)
     + tag('VCHENTRYMODE', goods.length ? 'Item Invoice' : 'Accounting Invoice')
-    + tag('ISINVOICE', kind.taxed && kind.roundOff ? 'Yes' : 'No')
+    + tag('ISINVOICE', kind.isInvoice ? 'Yes' : 'No')
     + orderRef
     + goods.map((l) => inventoryEntry(l, voucher, settings)).join('')
     + ledgers.join('')

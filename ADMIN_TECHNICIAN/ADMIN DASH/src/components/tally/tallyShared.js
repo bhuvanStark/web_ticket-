@@ -6,6 +6,11 @@ import { useEffect, useState } from 'react';
 import { Landmark } from 'lucide-react';
 import { fetchTallyAccess } from '../../services/tallyApiService';
 
+// Tally Desk is shelved for now (2026-11-30): false hides the nav entry and
+// the page for everyone. The Tally Maker toggle on the Back-Office roster,
+// the /api/tally routes and all saved vouchers stay. Set true to bring it back.
+export const TALLY_DESK_ENABLED = false;
+
 // Back-Office Tally Makers get this on top of their normal nav.
 export const tallyNavItems = [{ id: 'tally-desk', label: 'Tally Desk', mobileLabel: 'Tally', icon: Landmark }];
 export const TALLY_PAGE_IDS = tallyNavItems.map((item) => item.id);
@@ -24,9 +29,10 @@ function loadAccess() {
   return cached.promise;
 }
 
-// Same contract as useQuoteAccess: `enabled` false skips the request,
+// Same contract as useQuoteAccess: `wanted` false (or the switch above) skips the request,
 // `recheck` drops the cached answer first.
-export function useTallyAccess(enabled = true, { recheck = false } = {}) {
+export function useTallyAccess(wanted = true, { recheck = false } = {}) {
+  const enabled = wanted && TALLY_DESK_ENABLED;
   const token = localStorage.getItem('admin_access_token');
   const fresh = !recheck && cached.token === token ? cached.value : null;
   const [state, setState] = useState(() => fresh ? { ...fresh, loading: false } : { ...NO_ACCESS, loading: enabled });
@@ -41,8 +47,8 @@ export function useTallyAccess(enabled = true, { recheck = false } = {}) {
 }
 
 export const VOUCHER_KINDS = {
-  sales_order: { label: 'Sales Order', short: 'SO', services: false, taxed: true, roundOff: false },
-  proforma: { label: 'Proforma', short: 'PI', services: true, taxed: true, roundOff: true },
+  sales_order: { label: 'Sales Order', short: 'SO', services: false, taxed: false, roundOff: false },
+  proforma: { label: 'Proforma', short: 'PI', services: true, taxed: false, roundOff: true },
   delivery_note: { label: 'Delivery Note (DC)', short: 'DC', services: false, taxed: false, roundOff: false },
   invoice: { label: 'Sales Invoice', short: 'INV', services: true, taxed: true, roundOff: true }
 };

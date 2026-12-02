@@ -420,7 +420,7 @@ export const TallyVoucherEditor = ({ kind, data, existing, settings, onBack, onS
               <div key={label} className="flex justify-between text-[#475467]"><dt>{label}</dt><dd>{formatNum(value)}</dd></div>
             ))}
             <div className="flex justify-between border-t border-[#E4E7EC] pt-1.5 mt-1.5 font-extrabold text-sm text-[#172033]"><dt>Total</dt><dd>{formatINR(calc.total, { decimals: true })}</dd></div>
-            {!k.taxed && <p className="text-[10px] text-[#667085]">A delivery note carries no GST.</p>}
+            {!k.taxed && <p className="text-[10px] text-[#667085]">No GST on a {k.label} — GST goes on the Sales Invoice only.</p>}
           </dl>
         </div>
       </div>
