@@ -30,7 +30,7 @@ import { UserManagementPage } from './components/users/UserManagementPage';
 import { ReportsPage } from './components/reports/ReportsPage';
 // Attendance Category (V1) — separate Admin page. Additive.
 import { AttendancePage } from './components/attendance/AttendancePage';
-import { BroadcastsPage } from './components/broadcasts/BroadcastsPage';
+import { BroadcastsAccessPage } from './components/broadcasts/broadcastAccess';
 import { BroadcastGate } from './components/broadcasts/BroadcastGate';
 // Technician/Sales/Back-Office Nav Parity fix — personal attendance page,
 // shared unchanged by all three employee roles. Additive.
@@ -159,7 +159,7 @@ const MainLayout = () => {
         case 'attendance':
           return <AttendancePage />;
         case 'broadcasts':
-          return <BroadcastsPage />;
+          return <BroadcastsAccessPage />;
         case 'installations':
           return <InstallationsPage />;
         case 'inventory':
@@ -193,6 +193,7 @@ const MainLayout = () => {
       // never rendered in that mode (falls through to the dashboard).
       const isViewingAs = baseRole === 'admin';
       const page = activePage === 'my-attendance' && !isViewingAs ? <MyAttendancePage />
+        : activePage === 'broadcasts' && !isViewingAs ? <BroadcastsAccessPage />
         : activePage === 'my-leads' ? <MyLeadsPage />
         : activePage === 'my-daily-report' ? <SalesDailyReportPage />
         : <SalesDashboard />;
@@ -201,6 +202,7 @@ const MainLayout = () => {
     if (role === 'back_office') {
       if (QUOTE_PAGE_IDS.includes(activePage)) return <QuoteWorkspace section={activePage} onNavigate={setActivePage} />;
       if (TALLY_DESK_ENABLED && TALLY_PAGE_IDS.includes(activePage)) return <TallyDesk />;
+      if (activePage === 'broadcasts') return <BroadcastsAccessPage />;
       return activePage === 'my-attendance' ? <MyAttendancePage /> : <BackOfficeDashboard />;
     }
 
@@ -208,6 +210,8 @@ const MainLayout = () => {
     switch (activePage) {
       case 'my-dashboard':
         return <TechDashboard />;
+      case 'broadcasts':
+        return <BroadcastsAccessPage />;
       case 'my-jobs':
         return <TechJobsPage />;
       case 'my-projects':

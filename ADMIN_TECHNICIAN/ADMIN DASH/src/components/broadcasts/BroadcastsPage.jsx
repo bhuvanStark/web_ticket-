@@ -3,14 +3,16 @@ import { createPortal } from 'react-dom';
 import { Plus, ChevronDown, Megaphone, Users, UserCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { BroadcastComposer } from './BroadcastComposer';
+import { BroadcastAccessPanel } from './BroadcastAccessPanel';
 import { BROADCAST_TONES, EMPLOYEE_TYPE_LABELS, splitHighlight, fmtClock, fmtTimeLeft } from './broadcastShared';
 import {
   fetchBroadcastsInApi, fetchBroadcastRecipientsInApi, endBroadcastInApi, deleteBroadcastInApi, removeBroadcastRecipientInApi
 } from '../../services/broadcastApiService';
 
-// Admin "Broadcasts" page: Active (live, with read receipts) and History.
-// Live broadcasts can be ended early and people taken out of them;
-// anything can be deleted for good.
+// "Broadcasts" page: Active (live, with read receipts) and History. Live
+// broadcasts can be ended early and people taken out of them; anything can
+// be deleted for good. Opened by the Super Admin and the people they allowed
+// (broadcastAccess.jsx); only the Super Admin gets the Access tab.
 
 const REFRESH_MS = 60 * 1000;
 
@@ -151,7 +153,7 @@ const BroadcastRow = ({ broadcast, expanded, recipients, onToggle, onEnd, onDele
   );
 };
 
-export const BroadcastsPage = () => {
+export const BroadcastsPage = ({ canManageAccess = false }) => {
   const { showToast } = useApp();
   const [broadcasts, setBroadcasts] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -244,7 +246,8 @@ export const BroadcastsPage = () => {
       </div>
 
       <div className="flex gap-1 border-b border-[#E4E7EC]">
-        {[{ id: 'active', label: 'Active', count: active.length }, { id: 'history', label: 'History', count: history.length }].map((t) => (
+        {[{ id: 'active', label: 'Active', count: active.length }, { id: 'history', label: 'History', count: history.length },
+          ...(canManageAccess ? [{ id: 'access', label: 'Access', count: null }] : [])].map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
@@ -252,12 +255,14 @@ export const BroadcastsPage = () => {
               tab === t.id ? 'border-[#004898] text-[#004898]' : 'border-transparent text-[#667085] hover:text-[#172033]'
             }`}
           >
-            {t.label} <span className="ml-1 text-xs font-extrabold tabular-nums">{broadcasts ? t.count : ''}</span>
+            {t.label} {t.count != null && <span className="ml-1 text-xs font-extrabold tabular-nums">{broadcasts ? t.count : ''}</span>}
           </button>
         ))}
       </div>
 
-      {loadError ? (
+      {tab === 'access' && canManageAccess ? (
+        <BroadcastAccessPanel />
+      ) : loadError ? (
         <div className="p-6 text-sm text-[#D92D20] bg-white rounded-2xl border border-[#E4E7EC]">{loadError}</div>
       ) : !broadcasts ? (
         <div className="p-6 text-sm text-[#667085] bg-white rounded-2xl border border-[#E4E7EC]">Loading broadcasts…</div>

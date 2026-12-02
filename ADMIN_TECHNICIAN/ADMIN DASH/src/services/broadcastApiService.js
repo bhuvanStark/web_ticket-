@@ -63,3 +63,39 @@ export async function removeBroadcastRecipientInApi(id, employeeType, employeeId
   });
   return readApiData(res, 'remove person from broadcast');
 }
+
+// -- Access (who besides the Super Admin may use the page) -------------------
+
+// { canAccess, mode: 'owner' | 'sender' | null } for any signed-in role. Never 403s.
+export async function fetchBroadcastAccessInApi() {
+  const res = await authFetch(`${API_BASE_URL}/admin/broadcasts/access`, { headers: authHeaders() });
+  return readApiData(res, 'check broadcast access');
+}
+
+// Super Admin only from here on.
+export async function fetchBroadcastSendersInApi() {
+  const res = await authFetch(`${API_BASE_URL}/admin/broadcasts/senders`, { headers: authHeaders() });
+  return readApiData(res, 'load who has access');
+}
+
+export async function fetchBroadcastSenderCandidatesInApi() {
+  const res = await authFetch(`${API_BASE_URL}/admin/broadcasts/senders/candidates`, { headers: authHeaders() });
+  return readApiData(res, 'load people');
+}
+
+export async function addBroadcastSenderInApi(employeeType, employeeId) {
+  const res = await authFetch(`${API_BASE_URL}/admin/broadcasts/senders`, {
+    method: 'POST',
+    headers: authHeaders(true),
+    body: JSON.stringify({ employee_type: employeeType, employee_id: employeeId })
+  });
+  return readApiData(res, 'give access');
+}
+
+export async function removeBroadcastSenderInApi(employeeType, employeeId) {
+  const res = await authFetch(`${API_BASE_URL}/admin/broadcasts/senders/${employeeType}/${employeeId}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  return readApiData(res, 'remove access');
+}

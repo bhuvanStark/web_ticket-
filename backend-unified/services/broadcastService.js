@@ -41,6 +41,16 @@ const LIVE_CTE = `live AS (
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
+// Who did something on the Broadcasts page: the Super Admin, or a sender
+// they allowed (an admin or an employee, migration 057). `actor` is
+// { role, userId } from the verified JWT.
+const ACTOR_TABLE = { admin: 'admins', technician: 'technicians', sales: 'sales', back_office: 'back_office' };
+const actorNameSql = (actor, param) => {
+  const table = ACTOR_TABLE[actor?.role];
+  if (!table) throw fail(403, 'Not allowed');
+  return `(SELECT full_name FROM ${table} WHERE id = ${param})`;
+};
+
 const ownerColumn = (employeeType) => {
   const column = OWNER_COLUMN[employeeType];
   if (!column) throw fail(400, `Unknown employee type: ${employeeType}`);
@@ -126,7 +136,7 @@ export async function listEmployeesForPicker() {
   }));
 }
 
-export async function createBroadcast(body, adminId) {
+export async function createBroadcast(body, actor) {
   const input = normalizeBroadcastInput(body);
 
   return withTransaction(async (client) => {
@@ -169,10 +179,10 @@ export async function createBroadcast(body, adminId) {
 
     const { rows: [broadcast] } = await client.query(
       `INSERT INTO broadcasts (tone, emoji, headline, highlight, message, steps, audience, created_by, created_by_name)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, (SELECT full_name FROM admins WHERE id = $8))
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, ${actorNameSql(actor, '$9')})
        RETURNING *`,
       [input.tone, input.emoji, input.headline, input.highlight, input.message,
-        JSON.stringify(input.steps), input.audience, adminId]
+        JSON.stringify(input.steps), input.audience, actor.role === 'admin' ? actor.userId : null, actor.userId]
     );
 
     await client.query(
@@ -228,12 +238,12 @@ export async function listRecipients(broadcastId) {
 
 // Ends a live broadcast now. Everyone in it is free for a new one, and
 // anyone who hadn't tapped "Got it" stops seeing it.
-export async function endBroadcast(broadcastId, adminId) {
+export async function endBroadcast(broadcastId, actor) {
   const { rows } = await query(
-    `UPDATE broadcasts b SET ended_at = now(), ended_by_name = (SELECT full_name FROM admins WHERE id = $2)
+    `UPDATE broadcasts b SET ended_at = now(), ended_by_name = ${actorNameSql(actor, '$2')}
       WHERE b.id = $1 AND ${LIVE}
       RETURNING b.id`,
-    [broadcastId, adminId]
+    [broadcastId, actor.userId]
   );
   if (!rows.length) await assertExists(broadcastId, 'This broadcast has already ended');
   return { id: broadcastId };
@@ -247,7 +257,7 @@ export async function deleteBroadcast(broadcastId) {
 
 // Takes one person out of a live broadcast so they can be added to another.
 // A broadcast left with nobody in it is ended.
-export async function removeRecipient(broadcastId, employeeType, employeeId, adminId) {
+export async function removeRecipient(broadcastId, employeeType, employeeId, actor) {
   const column = ownerColumn(employeeType);
   return withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock($1)', [RECIPIENT_LOCK]);
@@ -269,8 +279,8 @@ export async function removeRecipient(broadcastId, employeeType, employeeId, adm
     );
     if (left === 0) {
       await client.query(
-        'UPDATE broadcasts SET ended_at = now(), ended_by_name = (SELECT full_name FROM admins WHERE id = $2) WHERE id = $1',
-        [broadcastId, adminId]
+        `UPDATE broadcasts SET ended_at = now(), ended_by_name = ${actorNameSql(actor, '$2')} WHERE id = $1`,
+        [broadcastId, actor.userId]
       );
     }
     return { id: broadcastId, remaining: left };
@@ -281,6 +291,98 @@ async function assertExists(broadcastId, conflictMessage) {
   const { rows } = await query('SELECT id FROM broadcasts WHERE id = $1', [broadcastId]);
   if (!rows.length) throw fail(404, 'Broadcast not found');
   throw fail(409, conflictMessage);
+}
+
+// ============================================
+// SENDERS (migration 057) — who besides the Super Admin may use the page
+// ============================================
+
+const SENDER_COLUMN = { admin: 'admin_id', technician: 'technician_id', sales: 'sales_id', back_office: 'back_office_id' };
+const SENDER_TYPE = `CASE WHEN g.admin_id IS NOT NULL THEN 'admin' WHEN g.technician_id IS NOT NULL THEN 'technician'
+  WHEN g.sales_id IS NOT NULL THEN 'sales' ELSE 'back_office' END`;
+
+// Everyone who could be given access: active admins who aren't Super
+// Admins (they already have it) and active employees, each with `granted`.
+const CANDIDATES_CTE = `candidates AS (
+  SELECT 'admin'::text AS employee_type, id, full_name, NULL::text AS location
+    FROM admins WHERE is_active AND NOT is_super_admin
+  UNION ALL
+  SELECT 'technician', id, full_name, location FROM technicians WHERE is_active AND removed_at IS NULL
+  UNION ALL
+  SELECT 'sales', id, full_name, location FROM sales WHERE is_active AND removed_at IS NULL
+  UNION ALL
+  SELECT 'back_office', id, full_name, location FROM back_office WHERE is_active AND removed_at IS NULL
+)`;
+
+// Whether this signed-in person holds a grant. Callers verify the session first.
+export async function hasSenderGrant(role, userId) {
+  const column = SENDER_COLUMN[role];
+  if (!column) return false;
+  const { rowCount } = await query(`SELECT 1 FROM broadcast_senders WHERE ${column} = $1`, [userId]);
+  return rowCount > 0;
+}
+
+// The Access panel: everyone who has been given the page, newest first.
+// A grant whose person was deactivated stays listed (marked inactive) so the
+// Super Admin can still remove it; it no longer opens the page.
+export async function listSenders() {
+  const { rows } = await query(
+    `SELECT ${SENDER_TYPE} AS employee_type,
+            COALESCE(g.admin_id, g.technician_id, g.sales_id, g.back_office_id) AS employee_id,
+            COALESCE(a.full_name, t.full_name, s.full_name, bo.full_name) AS full_name,
+            COALESCE(a.is_active, t.is_active AND t.removed_at IS NULL, s.is_active AND s.removed_at IS NULL,
+                     bo.is_active AND bo.removed_at IS NULL) AS is_active,
+            g.granted_at, ga.full_name AS granted_by_name
+       FROM broadcast_senders g
+       LEFT JOIN admins a ON a.id = g.admin_id
+       LEFT JOIN technicians t ON t.id = g.technician_id
+       LEFT JOIN sales s ON s.id = g.sales_id
+       LEFT JOIN back_office bo ON bo.id = g.back_office_id
+       LEFT JOIN admins ga ON ga.id = g.granted_by
+      ORDER BY g.granted_at DESC`
+  );
+  return rows;
+}
+
+export async function listSenderCandidates() {
+  const { rows } = await query(
+    `WITH ${CANDIDATES_CTE}
+     SELECT c.employee_type, c.id, c.full_name, c.location,
+            EXISTS (SELECT 1 FROM broadcast_senders g
+                     WHERE (c.employee_type = 'admin' AND g.admin_id = c.id)
+                        OR (c.employee_type = 'technician' AND g.technician_id = c.id)
+                        OR (c.employee_type = 'sales' AND g.sales_id = c.id)
+                        OR (c.employee_type = 'back_office' AND g.back_office_id = c.id)) AS granted
+       FROM candidates c
+      ORDER BY lower(c.full_name)`
+  );
+  return rows;
+}
+
+export async function addSender(body = {}, superAdminId) {
+  const employeeType = body.employee_type;
+  const column = SENDER_COLUMN[employeeType];
+  if (!column) throw fail(400, 'Pick who should get access');
+  const employeeId = typeof body.employee_id === 'string' ? body.employee_id : '';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw fail(400, 'Pick who should get access');
+  const { rows: [person] } = await query(
+    `WITH ${CANDIDATES_CTE} SELECT full_name FROM candidates WHERE employee_type = $1 AND id = $2`,
+    [employeeType, employeeId]
+  );
+  if (!person) throw fail(400, 'That person is not an active employee or admin (a Super Admin already has access)');
+  await query(
+    `INSERT INTO broadcast_senders (${column}, granted_by) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    [employeeId, superAdminId]
+  );
+  return { employee_type: employeeType, employee_id: employeeId, full_name: person.full_name };
+}
+
+export async function removeSender(employeeType, employeeId) {
+  const column = SENDER_COLUMN[employeeType];
+  if (!column) throw fail(400, `Unknown type: ${employeeType}`);
+  const { rowCount } = await query(`DELETE FROM broadcast_senders WHERE ${column} = $1`, [employeeId]);
+  if (!rowCount) throw fail(404, 'That person does not have access');
+  return { employee_type: employeeType, employee_id: employeeId };
 }
 
 // ============================================

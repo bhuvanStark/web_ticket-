@@ -669,14 +669,16 @@ export const AppProvider = ({ children }) => {
 
   // Whether the signed-in admin may open an admin page: the Settings module
   // toggle first, then their own module permission. Pages with no module
-  // (dashboard, profile) are always allowed; Admin Roles and Broadcasts are
-  // Super-Admin-only.
+  // (dashboard, profile) are always allowed; Admin Roles is Super-Admin-only;
+  // Broadcasts is the Super Admin's plus admins they added (canBroadcast).
   const canAccessAdminPage = useCallback((pageId) => {
     const module = ADMIN_PAGE_MODULES[pageId];
     if (TOGGLEABLE_MODULES.includes(module) && enabledModules && enabledModules[module] === false) return false;
     if (!adminAccess) return !module && pageId !== 'staff' && pageId !== 'broadcasts';
     if (adminAccess.isSuperAdmin) return true;
-    if (pageId === 'staff' || pageId === 'broadcasts') return false;
+    if (pageId === 'staff') return false;
+    // Broadcasts: only admins the Super Admin added on the page's Access tab.
+    if (pageId === 'broadcasts') return adminAccess.canBroadcast === true;
     if (!module) return true;
     return adminAccess.permissions?.[module] === true;
   }, [adminAccess, enabledModules]);

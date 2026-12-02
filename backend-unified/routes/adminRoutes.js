@@ -8,6 +8,7 @@ import { validateUUID, validateStatusUpdate, validateAssignTechnician, validateP
 // Project Category (V1) — additive; only used by the technician
 // impersonation route below.
 import * as projectActivityService from '../services/projectActivityService.js';
+import { hasSenderGrant } from '../services/broadcastService.js';
 
 const router = express.Router();
 
@@ -750,7 +751,7 @@ router.get('/me/permissions', requireAdmin, async (req, res) => {
     if (req.user.isSuperAdmin) {
       return res.json({
         success: true,
-        data: { isSuperAdmin: true, permissions: Object.fromEntries(ADMIN_MODULES.map((module) => [module, true])) }
+        data: { isSuperAdmin: true, canBroadcast: true, permissions: Object.fromEntries(ADMIN_MODULES.map((module) => [module, true])) }
       });
     }
     const { data, error } = await supabase
@@ -759,9 +760,11 @@ router.get('/me/permissions', requireAdmin, async (req, res) => {
       .eq('admin_id', req.user.userId);
     if (error) throw error;
     const byModule = Object.fromEntries((data || []).map((row) => [row.module, row.can_access]));
+    // Broadcasts is not a module: the Super Admin grants it per person (broadcast_senders).
+    const canBroadcast = await hasSenderGrant('admin', req.user.userId);
     res.json({
       success: true,
-      data: { isSuperAdmin: false, permissions: Object.fromEntries(ADMIN_MODULES.map((module) => [module, byModule[module] === true])) }
+      data: { isSuperAdmin: false, canBroadcast, permissions: Object.fromEntries(ADMIN_MODULES.map((module) => [module, byModule[module] === true])) }
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
