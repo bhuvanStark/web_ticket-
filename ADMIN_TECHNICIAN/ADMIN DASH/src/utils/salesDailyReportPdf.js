@@ -9,21 +9,13 @@ export function formatReportDate(dateKey) {
   return y && m && d ? `${String(d).padStart(2, '0')} ${MONTHS[m - 1]} ${y}` : '—';
 }
 
-// Sales Daily Report as a printable page (same print-window approach as
-// pdfReportGenerator.js). Lead status and stage timer are frozen as of
-// the report's last save.
-export function generateSalesDailyReportPDF(report, salesName) {
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) {
-    alert('Please allow popups to view & download the PDF report.');
-    return;
-  }
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const stamp = (value) => new Date(value).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const name = esc(salesName || report.sales_name || '—');
-  const date = formatReportDate(report.report_date);
-  const generated = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
+// One report's entries table — shared by the single report and the bulk
+// export so both read the same. Lead status and stage timer are frozen as
+// of the report's last save.
+function itemsTableHtml(report) {
   const rows = (report.items || []).map((item, i) => {
     let status = '—';
     let timer = '';
@@ -51,13 +43,13 @@ export function generateSalesDailyReportPDF(report, salesName) {
       <td class="comment">${esc(item.comment)}</td>
     </tr>`;
   }).join('');
+  return `<table class="items">
+        <thead><tr><th>#</th><th>Company</th><th>Status</th><th>Stage Timer</th><th>Comment</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="muted">No entries</td></tr>'}</tbody>
+      </table>`;
+}
 
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>Sales Daily Report - ${name} - ${date}</title>
-      <style>
+const REPORT_CSS = `
         body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0F172A; margin: 0; padding: 40px; background: #FFF; }
         .report-header { border-bottom: 3px solid #004898; padding-bottom: 16px; margin-bottom: 24px; }
         .logo-img { height: 34px; width: auto; display: block; margin-bottom: 6px; }
@@ -86,7 +78,31 @@ export function generateSalesDailyReportPDF(report, salesName) {
         .print-bar { display: flex; justify-content: flex-end; margin-bottom: 16px; }
         .btn { background: #004898; color: #FFF; border: none; padding: 10px 18px; border-radius: 8px; font-weight: 700; cursor: pointer; }
         * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-        @media print { .print-bar { display: none; } body { padding: 0; } }
+        @media print { .print-bar { display: none; } body { padding: 0; } }`;
+
+const openPrintWindow = () => {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) alert('Please allow popups to view & download the PDF report.');
+  return printWindow;
+};
+
+// Sales Daily Report as a printable page (same print-window approach as
+// pdfReportGenerator.js). Lead status and stage timer are frozen as of
+// the report's last save.
+export function generateSalesDailyReportPDF(report, salesName) {
+  const printWindow = openPrintWindow();
+  if (!printWindow) return;
+
+  const name = esc(salesName || report.sales_name || '—');
+  const date = formatReportDate(report.report_date);
+  const generated = stamp(Date.now());
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Sales Daily Report - ${name} - ${date}</title>
+      <style>${REPORT_CSS}
       </style>
     </head>
     <body>
@@ -101,12 +117,80 @@ export function generateSalesDailyReportPDF(report, salesName) {
         <tr><th>Entries</th><td>${(report.items || []).length}</td></tr>
       </table>
       <div class="section-title">Today's Work</div>
-      <table class="items">
-        <thead><tr><th>#</th><th>Company</th><th>Status</th><th>Stage Timer</th><th>Comment</th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="muted">No entries</td></tr>'}</tbody>
-      </table>
+      ${itemsTableHtml(report)}
       <div style="margin-top: 36px; text-align: center; font-size: 11px; color: #94A3B8; border-top: 1px solid #E2E8F0; padding-top: 14px;">
-        TaskTel Sales · Status and timers as submitted (${esc(new Date(report.updated_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}) · Generated ${esc(generated)}
+        TaskTel Sales · Status and timers as submitted (${esc(stamp(report.updated_at))}) · Generated ${esc(generated)}
+      </div>
+      <script>
+        window.onload = function () { setTimeout(function () { window.print(); }, 500); };
+      </script>
+    </body>
+    </html>
+  `;
+
+  printWindow.document.write(html);
+  printWindow.document.close();
+}
+
+// Every report the Daily Reports filters show, in one printable file:
+// grouped by date (as listed, newest first), one block per salesperson, each
+// block the same table as the single report. `filters` only labels the
+// header: { salespersonName, from, to }.
+export function generateSalesDailyReportsBundlePDF(reports, { salespersonName = '', from = '', to = '' } = {}) {
+  const printWindow = openPrintWindow();
+  if (!printWindow) return;
+
+  const people = new Set(reports.map((r) => r.sales_name || r.sales_id));
+  const lines = reports.reduce((n, r) => n + (r.items || []).length, 0);
+  const dates = reports.map((r) => r.report_date).sort();
+  const first = from || dates[0];
+  const last = to || dates[dates.length - 1];
+  const span = first === last ? formatReportDate(first) : `${formatReportDate(first)} – ${formatReportDate(last)}`;
+  const who = salespersonName || (people.size === 1 ? [...people][0] : `All salespeople (${people.size})`);
+
+  const byDate = [];
+  for (const r of reports) {
+    if (!byDate.length || byDate[byDate.length - 1].date !== r.report_date) byDate.push({ date: r.report_date, reports: [] });
+    byDate[byDate.length - 1].reports.push(r);
+  }
+  const sections = byDate.map((group) => `
+      <section class="day">
+        <div class="day-title">${esc(formatReportDate(group.date))} <span>${group.reports.length} report${group.reports.length === 1 ? '' : 's'}</span></div>
+        ${group.reports.map((r) => `
+        <div class="block">
+          <div class="block-title"><strong>${esc(r.sales_name || '—')}</strong> <span class="muted">· ${(r.items || []).length} entr${(r.items || []).length === 1 ? 'y' : 'ies'} · submitted ${esc(stamp(r.updated_at))}</span></div>
+          ${itemsTableHtml(r)}
+        </div>`).join('')}
+      </section>`).join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Sales Daily Reports - ${esc(who)} - ${esc(span)}</title>
+      <style>${REPORT_CSS}
+        .day { margin-top: 26px; }
+        .day-title { font-size: 15px; font-weight: 800; color: #004898; border-bottom: 2px solid #D7E6F7; padding-bottom: 6px; margin-bottom: 12px; }
+        .day-title span { font-size: 11px; font-weight: 700; color: #64748B; margin-left: 6px; }
+        .block { margin-bottom: 18px; }
+        .block-title { font-size: 13px; margin-bottom: 6px; }
+        .items tr { page-break-inside: avoid; }
+      </style>
+    </head>
+    <body>
+      <div class="print-bar"><button class="btn" onclick="window.print()">Print / Save as PDF</button></div>
+      <div class="report-header">
+        <img class="logo-img" src="${TASKTEL_LOGO_DATA_URI}" alt="TaskTel" />
+        <div class="logo-sub">Sales Daily Reports</div>
+      </div>
+      <table class="meta">
+        <tr><th>Salesperson</th><td>${esc(who)}</td></tr>
+        <tr><th>Dates</th><td>${esc(span)}</td></tr>
+        <tr><th>Reports</th><td>${reports.length} report${reports.length === 1 ? '' : 's'} · ${lines} entr${lines === 1 ? 'y' : 'ies'}</td></tr>
+      </table>
+      ${sections || '<p class="muted">No reports.</p>'}
+      <div style="margin-top: 36px; text-align: center; font-size: 11px; color: #94A3B8; border-top: 1px solid #E2E8F0; padding-top: 14px;">
+        TaskTel Sales · Status and timers as submitted · Generated ${esc(stamp(Date.now()))}
       </div>
       <script>
         window.onload = function () { setTimeout(function () { window.print(); }, 500); };

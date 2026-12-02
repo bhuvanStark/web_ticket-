@@ -58,3 +58,15 @@ export async function fetchReportSubmissionStatus(date) {
   const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/status${date ? `?date=${date}` : ''}`, { headers: authHeaders() });
   return readApiData(res, 'fetch report status');
 }
+
+// One salesperson's most-reported leads and their progress. period: all | month | week.
+export async function fetchSalespersonInsights(salesId, period = 'all') {
+  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/insights/${salesId}?period=${encodeURIComponent(period)}`, { headers: authHeaders() });
+  return readApiData(res, 'fetch salesperson insights');
+}
+
+// A lead's report comments by that salesperson, with its stage changes.
+export async function fetchLeadReportTimeline(salesId, leadId) {
+  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/insights/${salesId}/leads/${leadId}`, { headers: authHeaders() });
+  return readApiData(res, 'fetch lead timeline');
+}

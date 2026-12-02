@@ -240,3 +240,149 @@ export async function getSubmissionStatus(dateKey = indiaDateKey()) {
     missing: people.filter((p) => !p.submitted)
   };
 }
+
+// ============================================
+// SALESPERSON INSIGHTS (Admin → Sales → Analytics → a person)
+// ============================================
+// Which leads a salesperson keeps reporting on, and whether those leads are
+// moving. Read-only, from report lines + lead_history; nothing is stored.
+
+export const INSIGHT_PERIODS = ['all', 'month', 'week'];
+// "Stuck": reported this many times or more, and open with no forward
+// stage change for this many days.
+export const STUCK_MIN_REPORTS = 3;
+export const STUCK_MIN_DAYS = 14;
+const CLOSED = ['won', 'lost', 'dead'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// First report date of the period, India time; weeks start Monday — the
+// same boundaries as leadService.getAnalytics. Whitelisted keys only.
+const PERIOD_SINCE_SQL = {
+  all: 'NULL::date',
+  month: `date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date`,
+  week: `date_trunc('week', now() AT TIME ZONE 'Asia/Kolkata')::date`
+};
+
+// A move back to New (released, timer restart) is not progress.
+const PROGRESS_CHANGE_SQL = `h.event_type = 'status_changed' AND COALESCE(h.details->>'to', '') <> 'new'`;
+
+// Progress tag for one lead. Pure — unit-tested.
+//   won / lost / dead  the lead is closed
+//   stuck              reported STUCK_MIN_REPORTS+ times, open, no forward
+//                      stage change for STUCK_MIN_DAYS+ days
+//   moving             a forward stage change since it was first reported
+//   steady             none of the above yet
+export function progressTag({ status, mentions, stage_changes: stageChanges, last_progress_at: lastProgressAt }, now = Date.now()) {
+  if (CLOSED.includes(status)) return { tag: status };
+  const idleDays = lastProgressAt ? Math.floor((now - new Date(lastProgressAt).getTime()) / DAY_MS) : null;
+  if (mentions >= STUCK_MIN_REPORTS && idleDays != null && idleDays >= STUCK_MIN_DAYS) return { tag: 'stuck', idle_days: idleDays };
+  if (stageChanges > 0) return { tag: 'moving' };
+  return { tag: 'steady' };
+}
+
+async function assertSalesperson(salesId) {
+  if (!UUID_RE.test(String(salesId || ''))) throw badRequest('Invalid salesperson');
+  const { rows } = await query('SELECT full_name FROM sales WHERE id = $1', [salesId]);
+  if (!rows[0]) throw Object.assign(new Error('Salesperson not found'), { status: 404 });
+  return rows[0].full_name;
+}
+
+export async function getSalespersonInsights(salesId, period = 'all') {
+  if (!INSIGHT_PERIODS.includes(period)) throw badRequest(`period must be one of: ${INSIGHT_PERIODS.join(', ')}`);
+  const name = await assertSalesperson(salesId);
+  const lines = `lines AS (
+    SELECT i.lead_id, i.is_potential, i.company, r.report_date
+      FROM sales_daily_report_items i
+      JOIN sales_daily_reports r ON r.id = i.report_id
+     WHERE r.sales_id = $1 AND (${PERIOD_SINCE_SQL[period]} IS NULL OR r.report_date >= ${PERIOD_SINCE_SQL[period]})
+  )`;
+
+  const [summary, leads, potentials] = await Promise.all([
+    query(
+      `WITH ${lines}
+       SELECT count(DISTINCT report_date)::int AS days_reported,
+              to_char(max(report_date), 'YYYY-MM-DD') AS last_report,
+              count(DISTINCT lead_id)::int AS leads_worked,
+              count(*) FILTER (WHERE is_potential)::int AS potential_lines
+         FROM lines`,
+      [salesId]
+    ),
+    // Leads ranked by how many of this person's reports mention them. Lines
+    // whose lead was deleted (lead_id NULL) are left out.
+    query(
+      `WITH ${lines},
+       worked AS (
+         SELECT lead_id, count(*)::int AS mentions, min(report_date) AS first_reported, max(report_date) AS last_reported
+           FROM lines WHERE lead_id IS NOT NULL GROUP BY lead_id
+       )
+       SELECT w.lead_id, l.company, l.status, l.status_changed_at, l.value_estimate, l.archived_at,
+              l.assigned_to, a.full_name AS assigned_name, w.mentions,
+              to_char(w.first_reported, 'YYYY-MM-DD') AS first_reported,
+              to_char(w.last_reported, 'YYYY-MM-DD') AS last_reported,
+              (SELECT count(*)::int FROM lead_history h
+                WHERE h.lead_id = w.lead_id AND ${PROGRESS_CHANGE_SQL}
+                  AND (h.created_at AT TIME ZONE 'Asia/Kolkata')::date >= w.first_reported) AS stage_changes,
+              COALESCE((SELECT max(h.created_at) FROM lead_history h
+                         WHERE h.lead_id = w.lead_id AND ${PROGRESS_CHANGE_SQL}), l.created_at) AS last_progress_at
+         FROM worked w
+         JOIN leads l ON l.id = w.lead_id
+         LEFT JOIN sales a ON a.id = l.assigned_to
+        ORDER BY w.mentions DESC, w.last_reported DESC, l.company ASC
+        LIMIT 100`,
+      [salesId]
+    ),
+    // Typed-in "potential lead" companies, grouped ignoring case and spacing.
+    query(
+      `WITH ${lines}
+       SELECT min(company) AS company, count(*)::int AS mentions, to_char(max(report_date), 'YYYY-MM-DD') AS last_reported
+         FROM lines WHERE is_potential
+        GROUP BY lower(regexp_replace(btrim(company), '\\s+', ' ', 'g'))
+        ORDER BY mentions DESC, max(report_date) DESC
+        LIMIT 10`,
+      [salesId]
+    )
+  ]);
+
+  const now = Date.now();
+  return {
+    salesId,
+    name,
+    period,
+    stuck_rule: { min_reports: STUCK_MIN_REPORTS, min_days: STUCK_MIN_DAYS },
+    summary: summary.rows[0],
+    leads: leads.rows.map((r) => ({
+      ...r,
+      value_estimate: r.value_estimate == null ? null : Number(r.value_estimate),
+      with_someone_else: Boolean(r.assigned_to && r.assigned_to !== salesId),
+      archived: Boolean(r.archived_at),
+      ...progressTag(r, now)
+    })),
+    potentials: potentials.rows
+  };
+}
+
+// One lead's story for one salesperson: every comment they reported on it
+// (all time) with the lead's stage changes in between, oldest first.
+export async function getLeadReportTimeline(salesId, leadId) {
+  await assertSalesperson(salesId);
+  if (!UUID_RE.test(String(leadId || ''))) throw badRequest('Invalid lead');
+  const { rows } = await query(
+    `SELECT * FROM (
+       SELECT 'report' AS kind, to_char(r.report_date, 'YYYY-MM-DD') AS date, i.comment,
+              NULL AS from_status, NULL AS to_status, NULL AS actor_name, r.updated_at AS at
+         FROM sales_daily_report_items i
+         JOIN sales_daily_reports r ON r.id = i.report_id
+        WHERE r.sales_id = $1 AND i.lead_id = $2
+       UNION ALL
+       SELECT 'stage', to_char((h.created_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD'), NULL,
+              h.details->>'from', h.details->>'to', h.actor_name, h.created_at
+         FROM lead_history h
+        WHERE h.lead_id = $2 AND h.event_type = 'status_changed'
+     ) t
+     ORDER BY date DESC, (kind = 'stage') DESC, at DESC
+     LIMIT 300`,
+    [salesId, leadId]
+  );
+  // Newest 300 kept, shown oldest first.
+  return rows.reverse().map(({ at, ...row }) => row);
+}

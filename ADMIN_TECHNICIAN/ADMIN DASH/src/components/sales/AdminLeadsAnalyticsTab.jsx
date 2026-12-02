@@ -6,9 +6,10 @@
 //
 // The leaderboard is ranked by number of Won leads only (ties share a rank);
 // value and conversion rate are not part of the ranking. Clicking a name
-// opens that person's pipeline summary. The period filter (India time;
-// weeks start Monday) applies to Won/Lost outcomes only — the pipeline is
-// always "right now".
+// opens that person's pipeline summary and their most-worked leads
+// (SalespersonInsights). The period filter (India time; weeks start Monday)
+// applies to Won/Lost outcomes and to which daily reports are counted — the
+// pipeline is always "right now".
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AlertTriangle, Target, Clock3, ChevronDown, ChevronUp, Trophy, AlarmClock } from 'lucide-react';
@@ -19,6 +20,7 @@ import { formatInr } from './leadFormat';
 import { STATUS_LABEL, timerLabel } from './leadPipeline';
 import { TableSkeleton } from '../common/SkeletonLoader';
 import { SalesModal, ModalHeader, ModalBody } from './SalesModal';
+import { SalespersonInsights } from './SalespersonInsights';
 
 const PERIODS = [
   { id: 'all', label: 'All Time' },
@@ -106,6 +108,9 @@ const SalespersonModal = ({ entry, period, onClose }) => (
           <div className="rounded-lg border border-[#ABEFC6] bg-[#ECFDF3] py-2"><div className="text-lg font-extrabold text-[#027A48]">{entry.wonCount}</div><div className="text-[11px] text-[#027A48]">Won</div></div>
         </div>
         <p className="text-[11px] text-[#667085]">Stages show leads open right now. Won/Lost are for leads closed {periodPhrase(period)}.</p>
+        <div className="border-t border-[#E4E7EC] pt-4">
+          <SalespersonInsights salesId={entry.salesId} period={period} periodPhrase={periodPhrase(period)} />
+        </div>
       </ModalBody>
   </SalesModal>
 );

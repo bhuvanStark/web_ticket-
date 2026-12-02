@@ -65,6 +65,25 @@ router.get('/status', requireAdmin, requirePermission('sales'), async (req, res)
   }
 });
 
+// One salesperson's most-reported leads and whether they're moving.
+// ?period=all|month|week (same as Analytics).
+router.get('/insights/:salesId', requireAdmin, requirePermission('sales'), async (req, res) => {
+  try {
+    res.json({ success: true, data: await reportService.getSalespersonInsights(req.params.salesId, req.query.period || 'all') });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// A lead's report comments by that salesperson, with its stage changes.
+router.get('/insights/:salesId/leads/:leadId', requireAdmin, requirePermission('sales'), async (req, res) => {
+  try {
+    res.json({ success: true, data: await reportService.getLeadReportTimeline(req.params.salesId, req.params.leadId) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
 // ?sales_id=<uuid>&from=YYYY-MM-DD&to=YYYY-MM-DD (all optional).
 router.get('/', requireAdmin, requirePermission('sales'), async (req, res) => {
   try {

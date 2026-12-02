@@ -1,15 +1,33 @@
 // Admin → Sales → Daily Reports. Read-only list of every salesperson's daily
 // reports, filterable by salesperson and date range, each with its entries
-// and Download PDF. Self-contained like the other Sales tabs.
+// and Download PDF; Export PDF puts everything the filters show in one file.
+// Self-contained like the other Sales tabs.
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { fetchSalesInApi } from '../../services/salesApiService';
 import { fetchAllReports, fetchReportSubmissionStatus } from '../../services/salesDailyReportApiService';
 import { todayKey } from './leadPipeline';
-import { formatReportDate } from '../../utils/salesDailyReportPdf';
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { formatReportDate, generateSalesDailyReportsBundlePDF } from '../../utils/salesDailyReportPdf';
+import { CheckCircle2, XCircle, Download, AlertTriangle } from 'lucide-react';
 import { ReportRow } from './SalesDailyReportPage';
 import { TableSkeleton } from '../common/SkeletonLoader';
+
+// The backend lists at most this many reports (salesDailyReportService.listAll).
+const LIST_LIMIT = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Quick ranges on India-time date keys; weeks start Monday, like Analytics.
+const quickRanges = () => {
+  const today = todayKey();
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  const monday = new Date(Date.parse(`${today}T00:00:00Z`) - ((weekday + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
+  const yesterday = todayKey(Date.now() - DAY_MS);
+  return [
+    ['Today', today, today],
+    ['Yesterday', yesterday, yesterday],
+    ['This week', monday, today],
+    ['This month', `${today.slice(0, 8)}01`, today]
+  ];
+};
 
 export const AdminDailyReportsTab = () => {
   const { showToast } = useApp();
@@ -44,6 +62,12 @@ export const AdminDailyReportsTab = () => {
     return () => { cancelled = true; };
   }, [statusDate, reports]);
 
+  const exportPdf = () => {
+    const person = roster.find((s) => s.id === salesId);
+    generateSalesDailyReportsBundlePDF(reports, { salespersonName: person?.full_name || '', from, to });
+  };
+  const capped = reports.length >= LIST_LIMIT;
+
   // Roster only feeds the filter (incl. deactivated people, whose past
   // reports are still here); a failure just leaves it empty.
   useEffect(() => {
@@ -70,6 +94,27 @@ export const AdminDailyReportsTab = () => {
           </label>
         </div>
       </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {quickRanges().map(([label, start, end]) => (
+          <button key={label} onClick={() => { setFrom(start); setTo(end); }}
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-bold transition-colors ${from === start && to === end ? 'bg-[#004898] border-[#004898] text-white' : 'bg-white border-[#E4E7EC] text-[#475467] hover:border-[#B3D1F2] hover:text-[#004898]'}`}>
+            {label}
+          </button>
+        ))}
+        {(from || to) && <button onClick={() => { setFrom(''); setTo(''); }} className="px-2 py-1 text-[11px] font-bold text-[#667085] hover:text-[#172033]">All dates</button>}
+        <button onClick={exportPdf} disabled={loading || !reports.length || capped}
+          title={capped ? 'Too many reports — narrow the dates first' : 'Every report shown below, in one PDF'}
+          className="ml-auto px-3 py-2 sm:py-1.5 rounded-lg bg-[#004898] text-white text-[11px] font-bold hover:bg-[#003774] disabled:opacity-50 inline-flex items-center gap-1.5">
+          <Download className="w-3.5 h-3.5" /> Export PDF{reports.length && !loading ? ` (${reports.length})` : ''}
+        </button>
+      </div>
+      {capped && !loading && (
+        <div className="flex items-start gap-2 rounded-lg border border-[#FEDF89] bg-[#FFFAEB] px-3 py-2 text-[11px] font-semibold text-[#B54708]">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          Only the latest {LIST_LIMIT} reports are shown. Narrow the dates or pick a salesperson to see and export all of them.
+        </div>
+      )}
 
       {status && (
         <div className="card p-4 space-y-3">
