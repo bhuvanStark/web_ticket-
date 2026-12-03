@@ -7,11 +7,11 @@ import {
   ArrowLeft, Save, Plus, Trash2, Copy, ChevronUp, ChevronDown, Search, Package, Wrench, Layers,
   FileDown, FileSpreadsheet, GitBranch, CheckCircle2, XCircle, Send, RotateCcw, Lock, Eye, EyeOff, Loader2,
   ClipboardList, AlertTriangle, Undo2, MoreHorizontal, Check, History, UserCheck, ShieldCheck, X, ScrollText, Link2,
-  Pencil, ArrowRightLeft
+  Pencil, ArrowRightLeft, Minus
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
-  fetchQuote, fetchQuoteVersion, saveQuoteVersion, createQuoteVersion, setQuoteStatus, fetchQuoteItems, fetchQuoteCategories,
+  fetchQuote, fetchQuoteVersion, saveQuoteVersion, createQuoteVersion, setQuoteStatus, fetchQuoteItems, fetchQuoteCategories, fetchQuoteGroups,
   recordQuoteExport, fetchQuoteEvents, acquireQuoteLock, releaseQuoteLock, releaseQuoteLockOnUnload,
   requestQuoteDelete, cancelQuoteDeleteRequest, approveQuoteDelete, rejectQuoteDelete
 } from '../../services/quoteApiService';
@@ -19,6 +19,7 @@ import { computeVersion, hasOverride, round2, ROUNDING_STEPS } from './quoteEngi
 import { formatINR, formatNum, formatDate, formatDateTime, QUOTE_STATUS, smToMarginPct, marginTone, todayKey, HSN_REQUIRED } from './quoteShared';
 import { exportQuotePdf, exportQuoteXlsx, exportQuoteAccountingXlsx } from '../../utils/quoteExport';
 import { AddScopeDialog, ScopeTitleDialog, MoveScopeDialog, ScopeChip } from './quoteScopes';
+import { ItemFormModal } from './QuoteItemsPage';
 
 // Edit lease (backend LOCK_SECONDS = 120): renewed every RENEW_MS while the
 // person has touched the page within IDLE_MS, so an abandoned tab frees the
@@ -141,14 +142,19 @@ const NumCell = ({ value, onChange, placeholder, disabled, className = '', group
 };
 
 // ---- Item picker ----
-const ItemPicker = ({ sectionName, onAdd, onClose }) => {
+// Picking an item adds one line; picking it again (or +) raises that line's
+// qty, and − lowers it, removing the line at zero. Only lines added in this
+// session are tracked, so lines already on the quote are never touched here.
+const ItemPicker = ({ sectionName, lines, onAdd, onSetQty, onClose }) => {
   const [categories, setCategories] = useState([]);
   const [category, setCategory] = useState('');
   const [search, setSearch] = useState('');
   const [results, setResults] = useState({ rows: [], total: 0 });
   const [loading, setLoading] = useState(false);
   const [cursor, setCursor] = useState(0);
-  const [added, setAdded] = useState({});
+  const [picked, setPicked] = useState({});
+  const [newItem, setNewItem] = useState(null);
+  const [reload, setReload] = useState(0);
   const inputRef = useRef(null);
 
   useEffect(() => { fetchQuoteCategories().then(setCategories).catch(() => {}); inputRef.current?.focus(); }, []);
@@ -162,12 +168,32 @@ const ItemPicker = ({ sectionName, onAdd, onClose }) => {
         .finally(() => { if (alive) setLoading(false); });
     }, 200);
     return () => { alive = false; clearTimeout(t); };
-  }, [search, category]);
+  }, [search, category, reload]);
 
+  const lineOf = (itemId) => (picked[itemId] ? lines.find((l) => l.key === picked[itemId]) : null);
   const add = (item) => {
-    onAdd(item);
-    setAdded((a) => ({ ...a, [item.id]: (a[item.id] || 0) + 1 }));
+    const line = lineOf(item.id);
+    if (line) onSetQty(line.key, round2(Number(line.qty) + 1));
+    else {
+      const key = onAdd(item);
+      setPicked((p) => ({ ...p, [item.id]: key }));
+    }
   };
+  const less = (item) => {
+    const line = lineOf(item.id);
+    if (line) onSetQty(line.key, Math.max(0, round2(Number(line.qty) - 1)));
+  };
+  const pickedCount = Object.keys(picked).filter((id) => lineOf(id)).length;
+  // A new item lands on the quote; searching its model no shows it here with
+  // its qty. reload refetches even when that search is already typed.
+  const addNew = (item) => { add(item); setSearch(item.model_no || ''); setReload((n) => n + 1); };
+  // The search text seeds the new item: one word reads as a model no, a
+  // phrase ("samsung 55 display") as its description.
+  const createNew = () => {
+    const text = search.trim();
+    setNewItem(/\s/.test(text) ? { name: text } : { modelNo: text });
+  };
+  const closeNew = () => { setNewItem(null); inputRef.current?.focus(); };
 
   const onKey = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(c + 1, results.rows.length - 1)); }
@@ -177,15 +203,21 @@ const ItemPicker = ({ sectionName, onAdd, onClose }) => {
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start justify-center p-4 pt-[8vh]" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-[#E4E7EC] overflow-hidden flex flex-col max-h-[80vh]">
         <div className="p-4 border-b border-[#E4E7EC] space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wider text-[#667085]">Add items to</p>
               <p className="font-extrabold text-[#172033]">{sectionName || 'Untitled solution'}</p>
             </div>
-            <button onClick={onClose} className="btn btn-primary text-xs !py-2"><Check className="w-4 h-4" />Done</button>
+            <div className="flex items-center gap-3 ml-auto">
+              {pickedCount > 0 && <span className="text-[11px] font-bold text-[#027A48] whitespace-nowrap">{pickedCount} item{pickedCount === 1 ? '' : 's'} added</span>}
+              <button onClick={createNew} title="Not in the catalog? Create it and add it to this quote"
+                className="btn btn-secondary text-xs !py-2 !text-[#004898]"><Plus className="w-4 h-4" />New item</button>
+              <button onClick={onClose} className="btn btn-primary text-xs !py-2"><Check className="w-4 h-4" />Done</button>
+            </div>
           </div>
           <div className="flex gap-2">
             <div className="relative flex-1">
@@ -206,17 +238,26 @@ const ItemPicker = ({ sectionName, onAdd, onClose }) => {
           {results.rows.length === 0 && !loading ? (
             <div className="py-14 text-center text-sm text-[#667085]">
               <Package className="w-9 h-9 text-[#D0D5DD] mx-auto mb-2" />
-              {search || category ? 'No items match.' : 'The catalog is empty — add items on the Items page.'}
+              {search || category ? 'No items match.' : 'The catalog is empty.'}
+              <div>
+                <button onClick={createNew}
+                  className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#004898] bg-[#EFF5FC] hover:bg-[#E0ECF9] px-3 py-1.5 rounded-lg max-w-full">
+                  <Plus className="w-3.5 h-3.5 shrink-0" /><span className="truncate">{search.trim() ? `Create new item “${search.trim()}”` : 'Create a new item'}</span>
+                </button>
+              </div>
             </div>
-          ) : results.rows.map((item, i) => (
-            <button key={item.id} onMouseEnter={() => setCursor(i)} onClick={() => add(item)}
-              className={`w-full text-left px-4 py-3 flex items-center gap-4 border-b border-[#F2F4F7] transition-colors ${i === cursor ? 'bg-[#F5F9FE]' : 'bg-white'}`}>
+          ) : results.rows.map((item, i) => {
+            const line = lineOf(item.id);
+            return (
+            // A div, not a button: the qty stepper inside holds buttons of its own.
+            <div key={item.id} role="button" onMouseEnter={() => setCursor(i)} onClick={() => add(item)}
+              className={`w-full text-left px-4 py-3 flex items-center gap-4 border-b border-[#F2F4F7] cursor-pointer transition-colors ${i === cursor ? 'bg-[#F5F9FE]' : 'bg-white'}`}>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-extrabold text-[13px] text-[#172033] truncate">{item.model_name}</span>
                   {item.series && <span className="text-[11px] text-[#667085] truncate">{item.series}</span>}
                 </div>
-                <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[#98A2B3]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] text-[#98A2B3]">
                   {item.group_name && <span className="font-bold text-[#344054]">{item.group_name}</span>}
                   {item.model_no && <span className="font-mono text-[#475467]">{item.model_no}</span>}
                   {item.category_name && <span className="font-semibold text-[#475467] bg-[#F2F4F7] px-1.5 rounded">{item.category_name}</span>}
@@ -228,17 +269,54 @@ const ItemPicker = ({ sectionName, onAdd, onClose }) => {
                 <div className="font-bold text-[13px] text-[#172033] tabular-nums">{formatINR(item.price)}</div>
                 <div className="text-[10px] text-[#98A2B3]">OSP · GST {item.gst_rate}%</div>
               </div>
-              <span className={`shrink-0 w-16 text-center text-[11px] font-bold rounded-lg py-1 ${added[item.id] ? 'bg-[#ECFDF3] text-[#027A48]' : 'bg-[#EFF5FC] text-[#004898]'}`}>
-                {added[item.id] ? `Added ×${added[item.id]}` : 'Add'}
-              </span>
-            </button>
-          ))}
+              {line ? (
+                <div onClick={(e) => e.stopPropagation()}
+                  className="shrink-0 w-24 flex items-center justify-between rounded-lg bg-[#ECFDF3] text-[#027A48] text-[12px] font-bold">
+                  <button onClick={() => less(item)} title={Number(line.qty) > 1 ? 'One less' : 'Remove from quote'}
+                    className="p-1.5 rounded-lg hover:bg-[#D1FADF]">
+                    {Number(line.qty) > 1 ? <Minus className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  </button>
+                  <span className="tabular-nums">{Number(line.qty)}</span>
+                  <button onClick={() => add(item)} title="One more" className="p-1.5 rounded-lg hover:bg-[#D1FADF]"><Plus className="w-3.5 h-3.5" /></button>
+                </div>
+              ) : (
+                <span className="shrink-0 w-24 text-center text-[11px] font-bold rounded-lg py-1 bg-[#EFF5FC] text-[#004898]">Add</span>
+              )}
+            </div>
+            );
+          })}
           {results.total > results.rows.length && (
             <p className="text-center text-[11px] text-[#98A2B3] py-3">Showing {results.rows.length} of {results.total} — refine your search</p>
           )}
         </div>
       </div>
     </div>
+    {newItem && (
+      <NewItemDialog defaultModelNo={newItem.modelNo} defaultName={newItem.name} defaultCategoryId={category} onAdd={addNew} onClose={closeNew} />
+    )}
+    </>
+  );
+};
+
+// A new catalog item made from the quote: the Items page form, with brands and
+// categories loaded on open. Each item saved, or an existing one picked
+// instead of a duplicate, goes onto the quote through onAdd.
+const NewItemDialog = ({ defaultModelNo, defaultName, defaultCategoryId, onAdd, onClose }) => {
+  const { showToast } = useApp();
+  const [meta, setMeta] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([fetchQuoteGroups(), fetchQuoteCategories()])
+      .then(([groups, categories]) => { if (alive) setMeta({ groups, categories }); })
+      .catch((err) => { if (alive) { showToast(err.message, 'error'); onClose(); } });
+    return () => { alive = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!meta) {
+    return <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center"><Loader2 className="w-8 h-8 text-white animate-spin" /></div>;
+  }
+  return (
+    <ItemFormModal groups={meta.groups} categories={meta.categories} defaultCategoryId={defaultCategoryId || ''} defaultModelNo={defaultModelNo} defaultName={defaultName}
+      forQuote onSaved={onAdd} onUseExisting={onAdd} onClose={onClose} onMetaChanged={() => {}} showToast={showToast} />
   );
 };
 
@@ -499,8 +577,10 @@ const LineRow = ({ line, calc, index, globalSm, showCosting, readOnly, onChange,
       {showCosting && (
         <>
           <td className="px-1 py-2 w-28 min-w-[112px] bg-[#FBFDF7]"><NumCell value={line.osp_unit} disabled={readOnly} onChange={(v) => set({ osp_unit: round2(v ?? 0) })} className="text-[12px] text-[#475467]" /></td>
-          <td className="px-1 py-2 w-20 min-w-[72px] bg-[#FBFDF7]">
-            <NumCell value={line.sm_override} placeholder={String(globalSm)} grouped={false} disabled={readOnly || line.price_override != null}
+          {/* A typed unit price ignores SM, so show "—" rather than an SM that isn't applied. */}
+          <td className="px-1 py-2 w-20 min-w-[72px] bg-[#FBFDF7]"
+            title={line.price_override != null ? 'Unit price typed by hand, so SM doesn\'t apply. Click INDIV ↺ to drop it and recalculate from OSP ÷ universal SM.' : undefined}>
+            <NumCell value={line.price_override != null ? null : line.sm_override} placeholder={line.price_override != null ? '—' : String(globalSm)} grouped={false} disabled={readOnly || line.price_override != null}
               onChange={(v) => { if (!v) set({ sm_override: null }); else if (validSm(v)) set({ sm_override: round4(v) }); }}
               className={`text-[12px] ${line.sm_override != null ? 'font-bold text-[#4F46E5]' : ''}`} />
           </td>
@@ -541,7 +621,7 @@ const LineRow = ({ line, calc, index, globalSm, showCosting, readOnly, onChange,
 };
 
 // ---- Section card ----
-const SectionCard = ({ section, computed, number, globalSm, showCosting, readOnly, onChange, onRemove, onMove, onDuplicate, onPickItems, isFirst, isLast }) => {
+const SectionCard = ({ section, computed, number, globalSm, showCosting, readOnly, onChange, onRemove, onMove, onDuplicate, onPickItems, onNewItem, isFirst, isLast }) => {
   const ppm = section.kind === 'ppm';
   const setLines = (lines) => onChange({ ...section, lines });
   const updateLine = (key, next) => setLines(section.lines.map((l) => (l.key === key ? next : l)));
@@ -642,9 +722,15 @@ const SectionCard = ({ section, computed, number, globalSm, showCosting, readOnl
       {!readOnly && (
         <div className="px-4 py-2.5 border-t border-[#F2F4F7] flex flex-wrap items-center gap-2 bg-[#FCFCFD]">
           {!ppm && (
-            <button onClick={onPickItems} className="inline-flex items-center gap-1.5 text-xs font-bold text-[#004898] bg-[#EFF5FC] hover:bg-[#E0ECF9] px-3 py-1.5 rounded-lg">
-              <Plus className="w-3.5 h-3.5" />Add item
-            </button>
+            <>
+              <button onClick={onPickItems} className="inline-flex items-center gap-1.5 text-xs font-bold text-[#004898] bg-[#EFF5FC] hover:bg-[#E0ECF9] px-3 py-1.5 rounded-lg">
+                <Search className="w-3.5 h-3.5" />Add from catalog
+              </button>
+              <button onClick={onNewItem} title="Not in the catalog? Create it and add it to this solution"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#004898] bg-white border border-[#B3D1F2] hover:bg-[#EFF5FC] px-3 py-1.5 rounded-lg">
+                <Plus className="w-3.5 h-3.5" />New item
+              </button>
+            </>
           )}
           <button onClick={() => setLines([...section.lines, blankService()])} className="inline-flex items-center gap-1.5 text-xs font-bold text-[#475467] bg-white border border-[#E4E7EC] hover:border-[#004898] hover:text-[#004898] px-3 py-1.5 rounded-lg">
             <Wrench className="w-3.5 h-3.5" />{ppm ? 'Add service activity' : 'Add installation / service'}
@@ -667,6 +753,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
   const [saveError, setSaveError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [picker, setPicker] = useState(null);
+  const [newItemFor, setNewItemFor] = useState(null);
   const [statusDialog, setStatusDialog] = useState(null);
   const [reasonDialog, setReasonDialog] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -963,13 +1050,14 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
   };
 
   const addItemLine = (sectionKey, item) => {
+    const key = newKey();
     setDoc((d) => ({
       ...d,
       sections: d.sections.map((s) => (s.key !== sectionKey ? s : {
         ...s,
         lines: (() => {
           const line = {
-            key: newKey(), line_type: 'supply', item_id: item.id, category_name: item.category_name || item.group_name, series: item.series,
+            key, line_type: 'supply', item_id: item.id, category_name: item.category_name || item.group_name, series: item.series,
             model_name: item.model_name, description: item.remark || '', hsn_code: item.hsn_code, uom: 'Nos', qty: 1,
             osp_unit: Number(item.price), gst_rate: Number(item.gst_rate), sm_override: null, price_override: null,
             comment: '', product_link: item.product_link || null
@@ -978,6 +1066,19 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
           if (firstService === -1) return [...s.lines, line];
           return [...s.lines.slice(0, firstService), line, ...s.lines.slice(firstService)];
         })()
+      }))
+    }));
+    setDirty(true);
+    return key;
+  };
+
+  // Qty of 0 removes the line (the item picker's − on a single unit).
+  const setLineQty = (sectionKey, lineKey, qty) => {
+    setDoc((d) => ({
+      ...d,
+      sections: d.sections.map((s) => (s.key !== sectionKey ? s : {
+        ...s,
+        lines: qty > 0 ? s.lines.map((l) => (l.key === lineKey ? { ...l, qty } : l)) : s.lines.filter((l) => l.key !== lineKey)
       }))
     }));
     setDirty(true);
@@ -1018,7 +1119,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
     <div className="space-y-5 pb-16">
       {/* Header */}
       <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
-        <div className="flex items-start gap-3 min-w-0">
+        <div className="flex items-start gap-3 min-w-0 xl:min-w-[22rem]">
           <button onClick={() => { if (confirmDiscard()) onBack(); }} className="mt-1 p-2 rounded-xl border border-[#E4E7EC] bg-white text-[#475467] hover:text-[#004898] hover:border-[#004898]" title="Back to quotations">
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -1043,23 +1144,16 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
             </p>
             {(() => {
               const scopes = quote.scopes || [];
-              const canAdd = !viewerOnly && !pendingDelete && onOpenQuote;
               const canRename = !viewerOnly && !pendingDelete && !(quote.scope_title && locked);
-              if (scopes.length <= 1 && !quote.scope_title && !canAdd) return null;
+              if (scopes.length <= 1 && !quote.scope_title) return null;
               return (
                 <div className="flex items-center gap-1.5 flex-wrap mt-2">
-                  {(scopes.length > 1 || quote.scope_title) && scopes.map((sc) => (
+                  {scopes.map((sc) => (
                     <ScopeChip key={sc.id} scope={sc} active={sc.id === quoteId} onClick={() => openScope(sc.id)} />
                   ))}
-                  {canRename && (scopes.length > 1 || quote.scope_title) && (
+                  {canRename && (
                     <button onClick={() => setScopeDialog('rename')} title="Rename this scope"
                       className="p-1 rounded-lg text-[#667085] hover:text-[#004898] hover:bg-[#EFF5FC]"><Pencil className="w-3.5 h-3.5" /></button>
-                  )}
-                  {canAdd && (
-                    <button onClick={() => setScopeDialog('add')} title="Another quotation for this lead: separate PO, approval or timing"
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004898] hover:bg-[#EFF5FC] border border-dashed border-[#B3D1F2] px-2.5 py-1 rounded-full">
-                      <Plus className="w-3 h-3" />Add scope
-                    </button>
                   )}
                 </div>
               );
@@ -1069,7 +1163,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 xl:justify-end">
           {/* Versions: one fixed-width picker however many revisions exist.
               Only the latest is editable (the backend refuses saves to older
               ones); older versions open read-only for viewing/exporting. */}
@@ -1120,6 +1214,11 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
               </button>
             )}
           </div>
+
+          {!viewerOnly && !pendingDelete && onOpenQuote && (
+            <button onClick={() => setScopeDialog('add')} className="btn btn-secondary text-xs !py-2 !text-[#004898]"
+              title="Another quotation for this lead: separate PO, approval or timing"><Layers className="w-4 h-4" />Add scope</button>
+          )}
 
           <Menu trigger={(toggle) => (
             <button onClick={toggle} className="btn btn-secondary text-xs !py-2"><FileDown className="w-4 h-4" />Export</button>
@@ -1314,6 +1413,7 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
                 update({ sections: [...doc.sections.slice(0, idx + 1), copy, ...doc.sections.slice(idx + 1)] });
               }}
               onPickItems={() => setPicker(section.key)}
+              onNewItem={() => setNewItemFor(section.key)}
             />
           );
         })}
@@ -1421,9 +1521,14 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
       {picker && (
         <ItemPicker
           sectionName={doc.sections.find((s) => s.key === picker)?.name}
+          lines={doc.sections.find((s) => s.key === picker)?.lines || []}
           onAdd={(item) => addItemLine(picker, item)}
+          onSetQty={(lineKey, qty) => setLineQty(picker, lineKey, qty)}
           onClose={() => setPicker(null)}
         />
+      )}
+      {newItemFor && (
+        <NewItemDialog onAdd={(item) => addItemLine(newItemFor, item)} onClose={() => setNewItemFor(null)} />
       )}
       {statusDialog && <StatusDialog kind={statusDialog} onClose={() => setStatusDialog(null)} onConfirm={changeStatus} />}
       {reasonDialog && <ReasonDialog {...reasonDialog} onClose={() => setReasonDialog(null)} />}

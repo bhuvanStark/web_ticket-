@@ -40,12 +40,14 @@ const Missing = ({ children = 'Missing' }) => (
 // ---- Add / edit item ----
 // Brand → Category (that brand's own; "+ Add category to <brand>" picks from
 // the shared list or creates one) → Model No.
-const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategories, defaultGroupId, defaultCategoryId, onClose, onSaved, onMetaChanged, showToast }) => {
+// The quote builder opens it too (forQuote): each saved item goes onto the
+// quote, and a brand + model no that already exists can be added instead.
+export const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategories, defaultGroupId, defaultCategoryId, defaultModelNo, defaultName, forQuote, onClose, onSaved, onUseExisting, onMetaChanged, showToast }) => {
   const isEdit = Boolean(item?.id);
   const [groups, setGroups] = useState(initialGroups);
   const [categories, setCategories] = useState(initialCategories);
   const blank = {
-    group_id: defaultGroupId || '', category_id: defaultCategoryId || '', model_no: '', model_name: '', series: '',
+    group_id: defaultGroupId || '', category_id: defaultCategoryId || '', model_no: defaultModelNo || '', model_name: defaultName || '', series: '',
     hsn_code: '', price: '', gst_rate: '18', remark: '', product_link: ''
   };
   const [form, setForm] = useState(() => (isEdit ? {
@@ -56,8 +58,9 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
   const [creating, setCreating] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [existing, setExisting] = useState(null);
   const modelRef = useRef(null);
-  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setError(''); };
+  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setError(''); setExisting(null); };
 
   const group = groups.find((g) => g.id === form.group_id);
   const category = categories.find((c) => c.id === form.category_id);
@@ -76,6 +79,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
       return { ...f, group_id: id, category_id: keep ? f.category_id : '' };
     });
     setError('');
+    setExisting(null);
   };
   const pickGroup = (g) => { changeGroup(g.id); setCreating(null); };
   const pickCategory = (c) => { setForm((f) => ({ ...f, category_id: c.id })); setCreating(null); setError(''); };
@@ -106,6 +110,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
   };
 
   const save = async (andNew) => {
+    setExisting(null);
     if (!form.group_id) return setError('Choose a brand');
     if (!form.category_id) return setError('Choose a category');
     if (!form.model_no.trim()) return setError('Model No is required');
@@ -115,21 +120,39 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
     setBusy(true);
     try {
       const payload = { ...form, price: Number(form.price), gst_rate: form.gst_rate === '' ? 18 : Number(form.gst_rate) };
-      if (isEdit) await updateQuoteItem(item.id, payload);
-      else await createQuoteItem(payload);
-      showToast(isEdit ? 'Item updated' : `${group?.name || ''} ${form.model_no.trim()} added`, 'success');
-      onSaved();
-      if (andNew) {
-        setForm({ ...blank, group_id: form.group_id, category_id: form.category_id, series: form.series, gst_rate: form.gst_rate });
-        modelRef.current?.focus();
-      } else {
-        onClose();
-      }
+      const saved = isEdit ? await updateQuoteItem(item.id, payload) : await createQuoteItem(payload);
+      showToast(isEdit ? 'Item updated' : `${group?.name || ''} ${form.model_no.trim()} added${forQuote ? ' to the catalog and the quote' : ''}`, 'success');
+      onSaved(saved);
+      next(andNew);
     } catch (err) {
       setError(err.message);
+      if (forQuote && /already has an item with this model no/i.test(err.message)) findExisting(andNew);
     } finally {
       setBusy(false);
     }
+  };
+  const next = (andNew) => {
+    if (andNew) {
+      setForm({ ...blank, model_no: '', model_name: '', group_id: form.group_id, category_id: form.category_id, series: form.series, gst_rate: form.gst_rate });
+      modelRef.current?.focus();
+    } else {
+      onClose();
+    }
+  };
+  const findExisting = async (andNew) => {
+    const modelNo = form.model_no.trim().toLowerCase();
+    try {
+      const { rows } = await fetchQuoteItems({ search: form.model_no.trim(), group_id: form.group_id, limit: 20 });
+      const found = rows.find((r) => String(r.model_no || '').trim().toLowerCase() === modelNo);
+      if (found) setExisting({ item: found, andNew });
+    } catch { /* the error message above still explains it */ }
+  };
+  const useExisting = () => {
+    onUseExisting(existing.item);
+    showToast(`${group?.name || ''} ${existing.item.model_no} added to the quote`, 'success');
+    setError('');
+    setExisting(null);
+    next(existing.andNew);
   };
 
   const input = 'w-full px-3 py-2 border border-[#E4E7EC] rounded-lg text-sm text-[#172033] outline-none focus:border-[#004898] focus:ring-2 focus:ring-[#004898]/10';
@@ -142,7 +165,7 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
   );
 
   return (
-    <Modal title={isEdit ? 'Edit Item' : 'Add Item'} icon={Package} onClose={onClose} busy={busy}>
+    <Modal title={isEdit ? 'Edit Item' : forQuote ? 'New Item for this Quote' : 'Add Item'} icon={Package} onClose={onClose} busy={busy}>
       <form onSubmit={(e) => { e.preventDefault(); save(false); }} className="p-6 space-y-4 overflow-y-auto">
         {wasUnsorted && (
           <p className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] p-3 text-xs text-[#B42318] flex gap-2">
@@ -226,11 +249,20 @@ const ItemFormModal = ({ item, groups: initialGroups, categories: initialCategor
           <input inputMode="url" value={form.product_link} onChange={set('product_link')} placeholder="https://… (optional — clickable in the quotation)" className={input} />
         </div>
         {error && <p className="text-xs font-semibold text-[#DC2626] flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{error}</p>}
+        {existing && (
+          <div className="rounded-xl border border-[#B3D1F2] bg-[#F5F9FE] p-3 flex items-center gap-3">
+            <div className="flex-1 min-w-0 text-xs">
+              <p className="font-bold text-[#172033]">Already in the catalog</p>
+              <p className="text-[#475467] truncate"><span className="font-mono font-bold">{existing.item.model_no}</span> · {existing.item.model_name} · {formatINR(existing.item.price)}</p>
+            </div>
+            <button type="button" onClick={useExisting} className="btn btn-primary text-xs !py-2 shrink-0"><Plus className="w-4 h-4" />Add that one instead</button>
+          </div>
+        )}
         <div className="pt-3 border-t border-[#E4E7EC] flex items-center justify-end gap-3">
           <button type="button" onClick={onClose} disabled={busy} className="btn btn-secondary">Cancel</button>
-          {!isEdit && <button type="button" onClick={() => save(true)} disabled={busy || Boolean(creating)} className="btn btn-secondary">Save &amp; add another</button>}
+          {!isEdit && <button type="button" onClick={() => save(true)} disabled={busy || Boolean(creating)} className="btn btn-secondary">{forQuote ? 'Add to quote & next' : <>Save &amp; add another</>}</button>}
           <button type="submit" disabled={busy || Boolean(creating)} className="btn btn-primary disabled:opacity-70">
-            <CheckCircle2 className="w-4 h-4" /><span>{busy ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Item'}</span>
+            <CheckCircle2 className="w-4 h-4" /><span>{busy ? 'Saving…' : isEdit ? 'Save Changes' : forQuote ? 'Add to quote' : 'Add Item'}</span>
           </button>
         </div>
       </form>
