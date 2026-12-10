@@ -72,10 +72,12 @@ const slug = (s) => String(s || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/
 // A lead with more than one scope prints the scope after the project.
 const projectLabel = (quote) => [quote.project, quote.scope_title].filter(Boolean).join(' · ');
 // Tasktel_<Customer>_<Project>[_<Scope>]_Proposal_v<Version>_<DD-MM-YY> (quote date).
-const fileBase = (quote, version) => {
+// The internal (costing) copy reads "Costing Cum Proposal" and ends _INTERNAL.
+const fileBase = (quote, version, { internal = false } = {}) => {
   const [y, m, d] = dateParts(version.quote_date);
   const date = y && m && d ? `${String(d).padStart(2, '0')}-${String(m).padStart(2, '0')}-${String(y).slice(-2)}` : '';
-  return ['Tasktel', slug(quote.customer) || 'Customer', slug(quote.project), slug(quote.scope_title), 'Proposal', `v${verLabel(version)}`, date]
+  return ['Tasktel', slug(quote.customer) || 'Customer', slug(quote.project), slug(quote.scope_title),
+    internal ? 'Costing Cum Proposal' : 'Proposal', `v${verLabel(version)}`, date, internal && 'INTERNAL']
     .filter(Boolean).join('_');
 };
 
@@ -291,7 +293,7 @@ export function exportQuotePdf({ quote, version, computed }, { internal = false,
   }).join('');
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
-  <title>${esc(fileBase(quote, version))}${internal ? '_INTERNAL' : ''}</title>
+  <title>${esc(fileBase(quote, version, { internal }))}</title>
   <style>
     @page { size: A4 landscape; margin: 12mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -339,9 +341,9 @@ export function exportQuotePdf({ quote, version, computed }, { internal = false,
     .c { text-align: center; }
     .mono { font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: #475569; }
     .strong { font-weight: 700; }
-    .sub { font-size: 9.5px; color: #64748B; margin-top: 1px; white-space: normal; }
-    .comment { font-size: 9px; font-style: italic; color: #64748B; margin-top: 2px; white-space: normal; }
-    .plink { display: inline-block; margin-top: 2px; font-size: 9px; color: #004898; text-decoration: none; }
+    .sub { font-size: 10.5px; color: #64748B; margin-top: 1px; white-space: normal; }
+    .comment { font-size: 11px; font-style: italic; color: #475569; margin-top: 2px; white-space: normal; }
+    .plink { display: inline-block; margin-top: 2px; font-size: 11px; color: #004898; text-decoration: none; }
     .muted { color: #94A3B8; }
     .osp { background: #F7FEE7; }
     th.osp { background: #ECFCCB; color: #3F6212; }
@@ -590,15 +592,17 @@ function headerCells(sheet, rowNo, headers, ospCols = []) {
   row.height = 30;
 }
 
-// Item name bold, model / make below, comment small italic.
+// Item name bold, part number below, comment italic — the PDF's order and
+// sizes. The product link goes on its own row under it (writeBomSheet): an
+// Excel hyperlink covers the whole cell, so it can't share the description's.
 function descriptionRich(line, tone) {
   const runs = line.line_type === 'service'
     ? [{ text: line.description || '', font: { bold: true } }]
     : [{ text: lineLabel(line), font: { bold: true } },
-      ...(line.description ? [{ text: `\n${line.description}`, font: { size: 9, color: { argb: 'FF475467' } } }] : [])];
+      ...(line.description ? [{ text: `\n${line.description}`, font: { size: 10, color: { argb: 'FF475467' } } }] : [])];
   if (line.comment) {
-    const font = tone === 'scope' ? { bold: true, color: { argb: argb('amber') } } : { color: { argb: 'FF667085' } };
-    runs.push({ text: `\n${line.comment}`, font: { size: 8, italic: true, ...font } });
+    const font = tone === 'scope' ? { bold: true, color: { argb: argb('amber') } } : { color: { argb: 'FF475569' } };
+    runs.push({ text: `\n${line.comment}`, font: { size: 10, italic: true, ...font } });
   }
   return { richText: runs };
 }
@@ -608,9 +612,9 @@ function descriptionRich(line, tone) {
 function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
   const { computed, version } = data;
   const headers = internal
-    ? ['Sl', 'Description', 'HSN/SAC', 'UOM', 'Qty', 'OSP Unit', 'OSP Total', 'SM', 'Unit Price', 'Amount', 'GST %', 'GST', 'Total', 'Product Link']
-    : ['Sl', 'Description', 'HSN/SAC', 'UOM', 'Qty', 'Unit Price', 'Amount', 'GST %', 'GST', 'Total', 'Product Link'];
-  const widths = internal ? [6, 46, 12, 7, 8, 14, 15, 8, 14, 15, 8, 13, 15, 16] : [6, 52, 12, 7, 8, 15, 16, 8, 14, 17, 16];
+    ? ['Sl', 'Description', 'HSN/SAC', 'UOM', 'Qty', 'OSP Unit', 'OSP Total', 'SM', 'Unit Price', 'Amount', 'GST %', 'GST', 'Total']
+    : ['Sl', 'Description', 'HSN/SAC', 'UOM', 'Qty', 'Unit Price', 'Amount', 'GST %', 'GST', 'Total'];
+  const widths = internal ? [6, 46, 12, 7, 8, 14, 15, 8, 14, 15, 8, 13, 15] : [6, 52, 12, 7, 8, 15, 16, 8, 14, 17];
   sheet.columns = widths.map((width) => ({ width }));
   const col = (name) => headers.indexOf(name) + 1;
   const L = (name) => sheet.getColumn(col(name)).letter;
@@ -671,22 +675,29 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
       set('GST %', line.gst_rate / 100, '0.##%');
       set('GST', fx(`ROUND(${L('Amount')}${r}*${L('GST %')}${r},2)`, c.gst), INR_FMT);
       set('Total', fx(`${L('Amount')}${r}+${L('GST')}${r}`, c.total), INR_FMT);
+      // "View product ↗" sits on a row of its own right under the description,
+      // with no rule between the two, so they read as one item. It holds no
+      // figures, so the totals' SUM ranges are unaffected.
       const href = productHref(line.product_link);
-      if (href) {
-        const cell = row.getCell(col('Product Link'));
-        cell.value = { text: 'View product', hyperlink: href };
-        cell.font = { color: { argb: 'FF004898' }, underline: true };
+      const linkRow = href ? sheet.getRow(r + 1) : null;
+      if (linkRow) {
+        const cell = linkRow.getCell(col('Description'));
+        cell.value = { text: 'View product ↗', hyperlink: href };
+        cell.font = { size: 10, color: { argb: 'FF004898' }, underline: true };
       }
-      for (let ci = 1; ci <= last; ci += 1) {
-        const cell = row.getCell(ci);
-        cell.border = BOX;
-        cell.alignment = { vertical: 'top', wrapText: ci === col('Description'), horizontal: ci === 1 || ci === col('UOM') ? 'center' : undefined };
-        const rowFill = tone === 'scope' ? argb('scope') : tone === 'zero' ? argb('qtyZero') : li % 2 ? argb('zebra') : null;
-        if (tone) cell.fill = fill(rowFill);
-        else if (ospCols.includes(ci)) cell.fill = fill(OSP_FILL);
-        else if (rowFill) cell.fill = fill(rowFill);
-      }
+      const rowFill = tone === 'scope' ? argb('scope') : tone === 'zero' ? argb('qtyZero') : li % 2 ? argb('zebra') : null;
+      [row, linkRow].filter(Boolean).forEach((rw) => {
+        for (let ci = 1; ci <= last; ci += 1) {
+          const cell = rw.getCell(ci);
+          cell.border = !linkRow ? BOX : rw === row ? { ...BOX, bottom: undefined } : { ...BOX, top: undefined };
+          cell.alignment = { vertical: 'top', wrapText: ci === col('Description'), horizontal: ci === 1 || ci === col('UOM') ? 'center' : undefined };
+          if (tone) cell.fill = fill(rowFill);
+          else if (ospCols.includes(ci)) cell.fill = fill(OSP_FILL);
+          else if (rowFill) cell.fill = fill(rowFill);
+        }
+      });
       if (tone === 'zero') row.getCell(col('Qty')).font = { bold: true, color: { argb: argb('amber') } };
+      if (linkRow) r += 1;
     });
 
     // Supply / Service / Grand Total block (point 5), all live formulas.
@@ -1029,7 +1040,7 @@ export async function exportQuoteXlsx(data, { internal = false } = {}) {
   writeTermsSheet(workbook, termsSheet, data, internal ? null : await partnerStripPng());
   for (const sheet of [summary, bomSheet, termsSheet]) normalizeFonts(sheet);
   workbook.calcProperties = { fullCalcOnLoad: true };
-  await downloadWorkbook(workbook, `${fileBase(data.quote, data.version)}${internal ? '_INTERNAL' : ''}.xlsx`);
+  await downloadWorkbook(workbook, `${fileBase(data.quote, data.version, { internal })}.xlsx`);
 }
 
 // Accounting copy (trial): goods only — Sl, Category, Model name / make and

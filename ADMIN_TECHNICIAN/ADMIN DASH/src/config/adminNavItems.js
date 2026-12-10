@@ -58,7 +58,7 @@ export const adminNavItems = [
   { id: 'staff', label: 'Admin Roles', icon: ShieldAlert, section: 'people' },
   { id: 'quotations', label: 'Quotations', icon: FileText, section: 'revenue' },
   { id: 'installations', label: 'Onsite Installations', icon: Layers, module: 'installations', section: 'field' },
-  { id: 'inventory', label: 'Spare Parts Stock', icon: Package, module: 'inventory', section: 'field' },
+  { id: 'inventory', label: 'Stock', icon: Package, module: 'inventory', section: 'field' },
   { id: 'demos', label: 'Demo Management', icon: Sparkles, module: 'demos', section: 'field' },
   { id: 'reports', label: 'Reports', icon: BarChart3, module: 'reports', section: 'insights' },
   { id: 'settings', label: 'Settings', icon: Settings, section: 'system' }

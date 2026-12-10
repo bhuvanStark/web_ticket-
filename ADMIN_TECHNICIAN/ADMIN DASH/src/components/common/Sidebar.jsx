@@ -8,6 +8,7 @@ import { techNavItems as sharedTechNavItems, salesNavItems, backOfficeNavItems, 
 import { adminNavItems, filterAdminNavItems, groupAdminNavItems } from '../../config/adminNavItems';
 import { quoteNavItems, useQuoteAccess } from '../quotes/quoteShared';
 import { tallyNavItems, useTallyAccess } from '../tally/tallyShared';
+import { stockNavItems, techStockNavItem, useStockAccess } from '../stock/stockShared';
 import { broadcastNavItems, useBroadcastAccess } from '../broadcasts/broadcastAccess';
 import {
   LogOut,
@@ -35,6 +36,8 @@ export const Sidebar = () => {
   const quoteAccess = useQuoteAccess(role === 'back_office');
   // …and those tagged Tally Maker get Tally Desk.
   const tallyAccess = useTallyAccess(role === 'back_office');
+  // …and those tagged Store Manager get Stock.
+  const stockAccess = useStockAccess(role === 'back_office');
   // …and employees the Super Admin added on Broadcasts → Access get Broadcasts
   // (never while the Super Admin is viewing as someone).
   const broadcastAccess = useBroadcastAccess(role !== 'admin' && baseRole !== 'admin');
@@ -103,8 +106,8 @@ export const Sidebar = () => {
   const allNavItems = role === 'admin' ? adminNavItems
     : role === 'sales' ? [...filterForViewAs(salesNavItems, isViewingAsSales), ...extraNav]
     : role === 'back_office' ? [...backOfficeNavItems, ...(quoteAccess.mode === 'manager' ? quoteNavItems : []),
-      ...(tallyAccess.canAccess ? tallyNavItems : []), ...extraNav]
-    : [...techNavItems, ...extraNav];
+      ...(tallyAccess.canAccess ? tallyNavItems : []), ...(stockAccess.mode === 'manager' ? stockNavItems : []), ...extraNav]
+    : [...techNavItems, techStockNavItem, ...extraNav];
   const navItems = role === 'admin'
     ? filterAdminNavItems(allNavItems, enabledModules, rolePermissions, currentUser, canAccessAdminPage)
     : allNavItems.filter((item) => !item.module || enabledModules[item.module]);

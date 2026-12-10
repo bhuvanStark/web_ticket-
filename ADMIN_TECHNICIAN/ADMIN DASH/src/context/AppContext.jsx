@@ -70,7 +70,9 @@ const ADMIN_PAGE_MODULES = {
   quotations: 'quotations',
   attendance: 'attendance',
   installations: 'installations',
-  inventory: 'inventory',
+  // Stock Register: like Quotations, no admin_permissions row grants it, so
+  // only the Super Admin passes (the backend enforces the same).
+  inventory: 'stock',
   demos: 'demos',
   calendar: 'calendar',
   history: 'history',

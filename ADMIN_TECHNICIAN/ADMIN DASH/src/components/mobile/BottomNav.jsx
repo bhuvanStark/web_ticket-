@@ -18,6 +18,7 @@ import { AdminMoreSheet } from './AdminMoreSheet';
 import { CountBadge } from '../common/CountBadge';
 import { quoteNavItems, useQuoteAccess } from '../quotes/quoteShared';
 import { tallyNavItems, useTallyAccess } from '../tally/tallyShared';
+import { stockNavItems, techStockNavItem, useStockAccess } from '../stock/stockShared';
 import { broadcastNavItems, useBroadcastAccess } from '../broadcasts/broadcastAccess';
 import { useTechWorkload } from '../../hooks/useTechWorkload';
 
@@ -32,6 +33,7 @@ export const BottomNav = () => {
   const { total: techOpenJobs } = useTechWorkload();
   const quoteAccess = useQuoteAccess(role === 'back_office');
   const tallyAccess = useTallyAccess(role === 'back_office');
+  const stockAccess = useStockAccess(role === 'back_office');
   const broadcastAccess = useBroadcastAccess(role !== 'admin' && baseRole !== 'admin');
 
   // Admin Mobile Navigation fix — More sheet's open/closed state lives here
@@ -96,8 +98,9 @@ export const BottomNav = () => {
   // the same `enabledModules` filter Sidebar.jsx already applied.
   const baseItems = [
     ...(role === 'back_office'
-      ? [...backOfficeNavItems, ...(quoteAccess.mode === 'manager' ? quoteNavItems : []), ...(tallyAccess.canAccess ? tallyNavItems : [])]
-      : NAV_ITEMS_BY_ROLE[role] || techNavItems),
+      ? [...backOfficeNavItems, ...(quoteAccess.mode === 'manager' ? quoteNavItems : []), ...(tallyAccess.canAccess ? tallyNavItems : []),
+        ...(stockAccess.mode === 'manager' ? stockNavItems : [])]
+      : NAV_ITEMS_BY_ROLE[role] || [...techNavItems, techStockNavItem]),
     ...(broadcastAccess.canAccess ? broadcastNavItems : [])
   ];
   const items = filterForViewAs(filterByEnabledModules(baseItems, enabledModules), isViewingAsSales);
@@ -119,7 +122,7 @@ export const BottomNav = () => {
         <button
           key={item.id}
           onClick={() => setActivePage(item.id)}
-          className={`flex-1 py-2 px-0 flex flex-col items-center justify-center gap-1 text-center transition-colors border-0 rounded-none ${
+          className={`flex-1 min-w-0 py-2 px-0 flex flex-col items-center justify-center gap-1 text-center transition-colors border-0 rounded-none ${
             activePage === item.id
               ? 'text-[#004898] bg-[#F0F7FF]'
               : 'text-[#667085] hover:text-[#172033]'
@@ -131,7 +134,7 @@ export const BottomNav = () => {
               <CountBadge count={techOpenJobs} className="absolute -top-2 -right-3" />
             )}
           </span>
-          <span className="text-xs font-medium truncate">{item.mobileLabel}</span>
+          <span className="text-xs font-medium truncate max-w-full">{item.mobileLabel}</span>
         </button>
       ))}
     </nav>

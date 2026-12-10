@@ -14,18 +14,27 @@ import { ScopeChip, useCreators, CreatedBySelect } from './quoteScopes';
 const CHIPS_SHOWN = 3;
 
 // Leads of a customer that looks like the one being typed, and which of them
-// have a look-alike project ("Board Room" vs "Boardroom"). The server blocks
-// an exact duplicate (same key as quote_lead_key); a look-alike needs a tick.
+// have a look-alike project ("Board Room" vs "Boardroom") or site. The server
+// blocks an exact duplicate (same key as quote_lead_key); a look-alike project
+// needs a tick. A look-alike site is only shown, never blocks: one project can
+// run at several sites. Likeliest duplicates come first.
 const leadKey = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
-function useLookalikes(leads, customer, project, skip) {
+const NONE = { sameCustomer: [], similar: new Set(), atSite: new Set(), exact: null, sameName: true };
+function useLookalikes(leads, customer, project, site, skip) {
   return useMemo(() => {
-    if (skip || customer.trim().length < 2) return { sameCustomer: [], similar: new Set(), exact: null };
-    const sameCustomer = similarNames(customer, leads.map((l) => ({ ...l, name: l.customer })));
-    const similar = new Set(project.trim().length < 2 ? []
-      : similarNames(project, sameCustomer.map((l) => ({ ...l, name: l.project }))).map((l) => l.id));
-    const exact = sameCustomer.find((l) => leadKey(l.customer) === leadKey(customer) && leadKey(l.project) === leadKey(project)) || null;
-    return { sameCustomer: sameCustomer.slice(0, 6), similar, exact };
-  }, [leads, customer, project, skip]);
+    if (skip || customer.trim().length < 2) return NONE;
+    const matches = similarNames(customer, leads.map((l) => ({ ...l, name: l.customer })));
+    const lookalike = (text, field) => new Set(text.trim().length < 2 ? []
+      : similarNames(text, matches.filter((l) => l[field]).map((l) => ({ ...l, name: l[field] }))).map((l) => l.id));
+    const similar = lookalike(project, 'project');
+    const atSite = lookalike(site, 'site_location');
+    const exact = matches.find((l) => leadKey(l.customer) === leadKey(customer) && leadKey(l.project) === leadKey(project)) || null;
+    // Stable sort: within a rank the list keeps its newest-first order.
+    const rank = (l) => (similar.has(l.id) ? 2 : 0) + (atSite.has(l.id) ? 1 : 0);
+    const sameCustomer = [...matches].sort((a, b) => rank(b) - rank(a));
+    const sameName = matches.every((l) => leadKey(l.customer) === leadKey(customer));
+    return { sameCustomer, similar, atSite, exact, sameName };
+  }, [leads, customer, project, site, skip]);
 }
 
 const LeadFormModal = ({ lead, leads, onClose, onSaved, onShowExisting, onOpenLead, showToast }) => {
@@ -45,7 +54,9 @@ const LeadFormModal = ({ lead, leads, onClose, onSaved, onShowExisting, onOpenLe
     setForm((f) => ({ ...f, [k]: e.target.value })); setError(''); setExistingId(null);
     if (k === 'customer' || k === 'project') setDifferentProject(false);
   };
-  const { sameCustomer, similar, exact } = useLookalikes(leads, form.customer, form.project, isEdit);
+  const { sameCustomer, similar, atSite, exact, sameName } = useLookalikes(leads, form.customer, form.project, form.site_location, isEdit);
+  const flagged = (l) => similar.has(l.id) || atSite.has(l.id);
+  const anyFlagged = sameCustomer.some(flagged);
   const needsTick = Boolean(exact) || (similar.size > 0 && !differentProject);
 
   const save = async (e) => {
@@ -112,17 +123,26 @@ const LeadFormModal = ({ lead, leads, onClose, onSaved, onShowExisting, onOpenLe
           {sameCustomer.length > 0 && (
             <div className="rounded-xl border border-[#FEDF89] bg-[#FFFAEB] p-3 space-y-2">
               <p className="text-[11px] font-bold text-[#B54708]">
-                {sameCustomer.length === 1 ? 'This customer already has a lead.' : `This customer already has ${sameCustomer.length} leads.`} Is it one of these?
+                {sameName
+                  ? (sameCustomer.length === 1 ? 'This customer already has a lead.' : `This customer already has ${sameCustomer.length} leads.`)
+                  : `${sameCustomer.length} lead${sameCustomer.length === 1 ? '' : 's'} for a customer with a similar name.`} Is it one of these?
                 <span className="font-semibold text-[#7A2E0E]"> For a separate PO on the same project, open it and use <b>+ Add scope</b>.</span>
               </p>
-              <ul className="space-y-1">
+              {/* Two lines per lead: name, then site · scopes · account manager.
+                  Past four leads the list scrolls (a fifth peeks in to show it). */}
+              <ul className={`divide-y divide-[#FEF0C7] ${sameCustomer.length > 4 ? 'max-h-[13rem] overflow-y-auto pr-1' : ''}`}>
                 {sameCustomer.map((l) => (
-                  <li key={l.id} className="flex items-center gap-2 text-[11px]">
-                    {similar.has(l.id) && <AlertTriangle className="w-3.5 h-3.5 text-[#DC6803] shrink-0" />}
-                    <span className={`flex-1 min-w-0 truncate ${similar.has(l.id) ? 'font-bold text-[#172033]' : 'text-[#475467]'}`}>
-                      {l.customer} – {l.project}
-                      <span className="text-[#98A2B3] font-normal"> · {l.quote_count ? `${l.quote_count} scope${l.quote_count > 1 ? 's' : ''}` : 'no quotation'}</span>
-                    </span>
+                  <li key={l.id} className="flex items-center gap-2 py-1.5 text-[11px]" title={[`${l.customer} – ${l.project}`, l.site_location].filter(Boolean).join('\n')}>
+                    {anyFlagged && (flagged(l) ? <AlertTriangle className="w-3.5 h-3.5 text-[#DC6803] shrink-0" /> : <span className="w-3.5 shrink-0" />)}
+                    <div className="flex-1 min-w-0">
+                      <p className={`truncate ${similar.has(l.id) ? 'font-bold text-[#172033]' : 'text-[#475467]'}`}>{l.customer} – {l.project}</p>
+                      <p className="truncate text-[10.5px] text-[#98A2B3] mt-0.5">
+                        <MapPin className="inline w-3 h-3 -mt-0.5 mr-0.5" />
+                        <span className={atSite.has(l.id) ? 'font-bold text-[#B54708]' : l.site_location ? 'text-[#667085]' : 'italic'}>{l.site_location || 'No location set'}</span>
+                        {' · '}{l.quote_count ? `${l.quote_count} scope${l.quote_count > 1 ? 's' : ''}` : 'no quotation'}
+                        {l.account_manager_name && ` · ${l.account_manager_name}`}
+                      </p>
+                    </div>
                     <button type="button" onClick={() => onOpenLead(l)} className="shrink-0 font-bold text-[#004898] hover:underline inline-flex items-center gap-0.5">Open<ArrowRight className="w-3 h-3" /></button>
                   </li>
                 ))}

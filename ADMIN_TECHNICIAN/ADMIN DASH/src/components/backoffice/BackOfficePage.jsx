@@ -13,6 +13,8 @@ import { fetchBackOfficeInApi, createBackOfficeInApi, updateBackOfficeInApi } fr
 import { RemoveStaffDialog } from '../common/RemoveStaffDialog';
 import { useQuoteManagers, QuoteManagerToggle } from '../quotes/QuoteManagerToggle';
 import { useTallyMakers, TallyMakerToggle } from '../tally/TallyMakerToggle';
+import { TALLY_DESK_ENABLED } from '../tally/tallyShared';
+import { useStockManagers, StockManagerToggle } from '../stock/StockManagerToggle';
 
 const FieldError = ({ children }) =>
   children ? <p className="mt-1 text-[11px] font-semibold text-[#DC2626]">{children}</p> : null;
@@ -145,7 +147,10 @@ export const BackOfficePage = () => {
   // Quotation module — only the Super Admin assigns the Quote Manager tag.
   const isSuperAdmin = currentUser?.isSuperAdmin === true;
   const quoteManagers = useQuoteManagers(isSuperAdmin);
-  const tallyMakers = useTallyMakers(isSuperAdmin);
+  // Tally is shelved: its column is left out entirely (no gap), tags kept.
+  const showTally = isSuperAdmin && TALLY_DESK_ENABLED;
+  const tallyMakers = useTallyMakers(showTally);
+  const stockManagers = useStockManagers(isSuperAdmin);
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -223,13 +228,14 @@ export const BackOfficePage = () => {
                 <th className="px-6 py-4 text-left">Phone</th>
                 <th className="px-6 py-4 text-left">Branch</th>
                 {isSuperAdmin && <th className="px-6 py-4 text-left">Quotations</th>}
-                {isSuperAdmin && <th className="px-6 py-4 text-left">Tally</th>}
+                {isSuperAdmin && <th className="px-6 py-4 text-left">Stock</th>}
+                {showTally && <th className="px-6 py-4 text-left">Tally</th>}
                 <th className="px-6 py-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F2F4F7]">
               {filtered.length === 0 ? (
-                <tr><td colSpan={isSuperAdmin ? 6 : 4} className="p-8 text-center text-[#667085]">No Back-Office employees match the selected filters.</td></tr>
+                <tr><td colSpan={4 + (isSuperAdmin ? 2 : 0) + (showTally ? 1 : 0)} className="p-8 text-center text-[#667085]">No Back-Office employees match the selected filters.</td></tr>
               ) : (
                 filtered.map((e) => (
                   <tr key={e.id} className="hover:bg-[#F8FAFC] transition-all">
@@ -243,6 +249,9 @@ export const BackOfficePage = () => {
                       <td className="px-6 py-4 align-middle"><QuoteManagerToggle employee={e} managers={quoteManagers} showToast={showToast} /></td>
                     )}
                     {isSuperAdmin && (
+                      <td className="px-6 py-4 align-middle"><StockManagerToggle employee={e} managers={stockManagers} showToast={showToast} /></td>
+                    )}
+                    {showTally && (
                       <td className="px-6 py-4 align-middle"><TallyMakerToggle employee={e} makers={tallyMakers} showToast={showToast} /></td>
                     )}
                     <td className="px-6 py-4 align-middle">

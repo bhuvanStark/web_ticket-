@@ -23,7 +23,9 @@ import { TechProfilePage } from './components/profile/TechProfilePage';
 import { ServiceCalendarPage } from './components/calendar/ServiceCalendarPage';
 import { ServiceHistoryPage } from './components/history/ServiceHistoryPage';
 import { SettingsPage } from './components/settings/SettingsPage';
-import { InventoryPage } from './components/inventory/InventoryPage';
+import { StockWorkspace } from './components/stock/StockWorkspace';
+import { TechPartsPage } from './components/stock/TechPartsPage';
+import { STOCK_PAGE_IDS } from './components/stock/stockShared';
 import { DemosPage } from './components/demos/DemosPage';
 import { AdminProfilePage } from './components/profile/AdminProfilePage';
 import { UserManagementPage } from './components/users/UserManagementPage';
@@ -162,8 +164,9 @@ const MainLayout = () => {
           return <BroadcastsAccessPage />;
         case 'installations':
           return <InstallationsPage />;
+        // Stock Register (replaced the old hardcoded Spare Parts page).
         case 'inventory':
-          return <InventoryPage />;
+          return <StockWorkspace />;
         case 'demos':
           return <DemosPage />;
         case 'calendar':
@@ -202,6 +205,7 @@ const MainLayout = () => {
     if (role === 'back_office') {
       if (QUOTE_PAGE_IDS.includes(activePage)) return <QuoteWorkspace section={activePage} onNavigate={setActivePage} />;
       if (TALLY_DESK_ENABLED && TALLY_PAGE_IDS.includes(activePage)) return <TallyDesk />;
+      if (STOCK_PAGE_IDS.includes(activePage)) return <StockWorkspace />;
       if (activePage === 'broadcasts') return <BroadcastsAccessPage />;
       return activePage === 'my-attendance' ? <MyAttendancePage /> : <BackOfficeDashboard />;
     }
@@ -227,6 +231,8 @@ const MainLayout = () => {
       // Technician/Sales/Back-Office Nav Parity fix
       case 'my-attendance':
         return <MyAttendancePage />;
+      case 'my-parts':
+        return <TechPartsPage />;
       case 'profile':
         return <TechProfilePage />;
       default:
