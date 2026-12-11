@@ -50,13 +50,21 @@ export const fetchStockSummary = () => call('/summary', { operation: 'load stock
 export const fetchStockItem = (id) => call(`/items/${id}`, { operation: 'load item' });
 export const createStockItem = (item) => call('/items', { method: 'POST', body: item, operation: 'create item' });
 export const updateStockItem = (id, item) => call(`/items/${id}`, { method: 'PATCH', body: item, operation: 'update item' });
-export const deleteStockItem = (id) => call(`/items/${id}`, { method: 'DELETE', operation: 'delete item' });
+// No stock history: deleted. With history: archived, once options.archive confirms it.
+export const deleteStockItem = (id, options) =>
+  call(`/items/${id}`, { method: 'DELETE', body: options, operation: 'delete item' });
+export const restoreStockItem = (id) => call(`/items/${id}/restore`, { method: 'POST', operation: 'restore item' });
+// options: { dry_run, doc_date, vendor_id, vendor_invoice_no }
+export const importStockItems = (rows, options) =>
+  call('/items/import', { method: 'POST', body: { rows, ...options }, operation: 'import items' });
 
 // Lookups
 export const fetchStockVendors = () => call('/vendors', { operation: 'load vendors' });
 export const createStockVendor = (vendor) => call('/vendors', { method: 'POST', body: vendor, operation: 'create vendor' });
-export const fetchStockCustomers = (search) => call(`/customers${qs({ search })}`, { operation: 'load customers' });
-export const fetchStockSites = (customerId) => call(`/customers/${customerId}/sites`, { operation: 'load sites' });
+// Stock customers: the module's own list, not the main customer accounts.
+export const fetchStockCustomers = () => call('/customers', { operation: 'load customers' });
+export const createStockCustomer = (customer) => call('/customers', { method: 'POST', body: customer, operation: 'create customer' });
+export const updateStockCustomer = (id, customer) => call(`/customers/${id}`, { method: 'PATCH', body: customer, operation: 'update customer' });
 export const fetchStockTickets = (search) => call(`/tickets${qs({ search })}`, { operation: 'load tickets' });
 export const fetchStockTechnicians = () => call('/technicians', { operation: 'load technicians' });
 

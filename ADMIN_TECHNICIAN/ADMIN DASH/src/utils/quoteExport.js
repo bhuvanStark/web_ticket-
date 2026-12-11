@@ -148,11 +148,11 @@ function sumFigures(list) {
 const supplyOnlySm = (computed) => computed.margin_basis === 'supply';
 const smLabel = (computed) => (supplyOnlySm(computed) ? 'SM (Room Total − OSP Supply)' : 'SM (Price − OSP)');
 
-// The 7-line totals block (point 5); internal adds OSP totals and SM.
+// The totals block (point 5); internal adds OSP totals and SM. Supply GST
+// and Service GST are not shown; Total GST carries both.
 const totalsBlock = (f, { internal, supply = true, sm = 'SM (Price − OSP)' }) => [
-  ...(supply ? [['Supply Total', f.supply_price, 'key'], ['Supply GST', f.supply_gst]] : []),
+  ...(supply ? [['Supply Total', f.supply_price, 'key']] : []),
   ['Service Total', f.services_price, 'key'],
-  ['Service GST', f.services_gst],
   ['Grand Total (excl. GST)', f.subtotal, 'subtotal'],
   ['Total GST', f.gst_total],
   ['Grand Total (All Inclusive)', f.grand_total, 'grand'],
@@ -715,15 +715,16 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
       refs[key] = `${sheet.getColumn(totalCol).letter}${r}`;
     };
     const supply = section.kind !== 'ppm';
-    if (supply) {
-      block('supply', 'Supply Total', sumOf(L('Amount'), ranges.supply), f.supply_price, 'key');
-      block('supplyGst', 'Supply GST', sumOf(L('GST'), ranges.supply), f.supply_gst);
-    }
+    // Supply / Service GST have no row of their own: the Summary sheet sums
+    // these GST-column ranges directly.
+    const span = (letter, rows) => (rows.length ? `${letter}${rows[0]}:${letter}${rows[rows.length - 1]}` : null);
+    refs.supplyGstRange = supply ? span(L('GST'), ranges.supply) : null;
+    refs.serviceGstRange = span(L('GST'), ranges.service);
+    if (supply) block('supply', 'Supply Total', sumOf(L('Amount'), ranges.supply), f.supply_price, 'key');
     block('service', 'Service Total', sumOf(L('Amount'), ranges.service), f.services_price, 'key');
-    block('serviceGst', 'Service GST', sumOf(L('GST'), ranges.service), f.services_gst);
     const plus = (...keys) => keys.filter((k) => refs[k]).map((k) => refs[k]).join('+') || '0';
     block('subtotal', 'Grand Total (excl. GST)', plus('supply', 'service'), f.subtotal, 'subtotal');
-    block('gst', 'Total GST', plus('supplyGst', 'serviceGst'), f.gst_total);
+    block('gst', 'Total GST', `${supply ? `${sumOf(L('GST'), ranges.supply)}+` : ''}${sumOf(L('GST'), ranges.service)}`, f.gst_total);
     block('grand', 'Grand Total (All Inclusive)', plus('subtotal', 'gst'), f.grand_total, 'grand');
     if (internal) {
       if (supply) block('ospSupply', 'OSP Supply Total', sumOf(L('OSP Total'), ranges.supply), f.supply_osp, 'osp');
@@ -749,13 +750,12 @@ function writeBomSheet(workbook, sheet, data, internal, summaryHeaderCells) {
   styleRange(sheet, r, 1, last, { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: fill(HEAD), border: BOX });
   const totals = {};
   const rows = totalsBlock(grand, { internal, sm: smLabel(computed) }).map(([label, value, tone], i) => [
-    ['supply', 'supplyGst', 'service', 'serviceGst', 'subtotal', 'gst', 'grand', 'ospSupply', 'ospService', 'margin'][i], label, value, tone]);
+    ['supply', 'service', 'subtotal', 'gst', 'grand', 'ospSupply', 'ospService', 'margin'][i], label, value, tone]);
   for (const [key, label, value, tone] of rows) {
     r += 1;
     const row = sheet.getRow(r);
     row.getCell(2).value = label;
     const formula = key === 'subtotal' ? `${totals.supply}+${totals.service}`
-      : key === 'gst' ? `${totals.supplyGst}+${totals.serviceGst}`
       : key === 'grand' ? `${totals.subtotal}+${totals.gst}`
       : key === 'margin' ? (supplyOnlySm(computed) ? `${totals.supply}-${totals.ospSupply}` : `${totals.subtotal}-(${totals.ospSupply}+${totals.ospService})`)
       : sumRefs(key);
@@ -834,6 +834,7 @@ function writeSummarySheet(workbook, sheet, data, internal, sectionRefs, headerC
   r += 1;
 
   const bom = (addr) => ref(BOM_SHEET, addr);
+  const gstOf = (range) => (range ? `SUM(${bom(range)})` : '0');
   const styleRow = (rowNo, extra = {}) => {
     for (let c = 1; c <= last; c += 1) {
       const cell = sheet.getRow(rowNo).getCell(c);
@@ -863,11 +864,11 @@ function writeSummarySheet(workbook, sheet, data, internal, sectionRefs, headerC
     if (!ppm) {
       if (internal) pair(C.ospSU, C.ospST, 'ospSupply', f.supply_osp);
       pair(C.sU, C.sT, 'supply', f.supply_price);
-      row.getCell(C.sG).value = fx(`${bom(refs.supplyGst)}*${n}`, f.supply_gst);
+      row.getCell(C.sG).value = fx(`${gstOf(refs.supplyGstRange)}*${n}`, f.supply_gst);
     }
     if (internal) pair(C.ospVU, C.ospVT, 'ospService', f.services_osp);
     pair(C.vU, C.vT, 'service', f.services_price);
-    row.getCell(C.vG).value = fx(`${bom(refs.serviceGst)}*${n}`, f.services_gst);
+    row.getCell(C.vG).value = fx(`${gstOf(refs.serviceGstRange)}*${n}`, f.services_gst);
     styleRow(r);
     row.getCell(C.sl).alignment = { horizontal: 'center', vertical: 'middle' };
     row.getCell(C.count).alignment = { horizontal: 'center', vertical: 'middle' };

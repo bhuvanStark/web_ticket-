@@ -79,7 +79,7 @@ export const DocumentView = ({ id, office, onClose }) => {
                         {l.serials?.length > 0 && <p className="text-[10px] font-mono text-[#475467] mt-0.5">{l.serials.join(', ')}</p>}</td>
                       <td className="px-3 py-2 text-[#475467] whitespace-nowrap">{l.from_state ? STATE_LABEL[l.from_state] : 'New'} → {STATE_LABEL[l.to_state]}</td>
                       <td className="px-3 py-2 text-right font-extrabold tabular-nums">{l.qty}</td>
-                      {office && doc.doc_type === 'inward' && <td className="px-3 py-2 text-right tabular-nums">{formatINR(l.unit_cost)}</td>}
+                      {office && doc.doc_type === 'inward' && <td className="px-3 py-2 text-right tabular-nums">{l.unit_cost == null ? '—' : formatINR(l.unit_cost)}</td>}
                     </tr>
                   ))}
                 </tbody>

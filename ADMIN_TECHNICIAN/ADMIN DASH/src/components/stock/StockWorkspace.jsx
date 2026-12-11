@@ -7,7 +7,7 @@ import { useApp } from '../../context/AppContext';
 import { EmptyState } from '../common/EmptyState';
 import { fetchStockSummary } from '../../services/stockApiService';
 import { useStockAccess, formatINR, formatQty } from './stockShared';
-import { StockBalances } from './StockBalances';
+import { StockBalances, ArchivedItems } from './StockBalances';
 import { StockDocumentDialog } from './StockDocumentDialog';
 import { OutTab, HistoryTab, ApprovalsTab, ReportTab, DocumentView } from './StockLists';
 import { TechPartsPage } from './TechPartsPage';
@@ -71,7 +71,8 @@ export const StockWorkspace = () => {
   const pending = summary?.pending_approvals || 0;
   const TABS = [
     ['balances', 'Stock'], ['out', 'Out with techs & demos'], ['challans', 'Delivery Challans'],
-    ['history', 'History'], ['approvals', pending ? `Approvals · ${pending}` : 'Approvals'], ['report', 'Report']
+    ['history', 'History'], ['approvals', pending ? `Approvals · ${pending}` : 'Approvals'], ['report', 'Report'],
+    ['archived', summary?.archived ? `Archived · ${summary.archived}` : 'Archived']
   ];
 
   return (
@@ -128,6 +129,7 @@ export const StockWorkspace = () => {
       {tab === 'history' && <HistoryTab refreshKey={refreshKey} onOpen={setOpenDoc} showToast={showToast} />}
       {tab === 'approvals' && <ApprovalsTab mode={access.mode} userId={currentUser?.id} refreshKey={refreshKey} onChanged={changed} onOpen={setOpenDoc} showToast={showToast} />}
       {tab === 'report' && <ReportTab office={office} refreshKey={refreshKey} showToast={showToast} />}
+      {tab === 'archived' && <ArchivedItems canWrite={canWrite} office={office} refreshKey={refreshKey} onChanged={changed} onOpenDocument={setOpenDoc} showToast={showToast} />}
 
       {dialog && <StockDocumentDialog type={dialog} onClose={() => setDialog(null)} showToast={showToast}
         onSaved={(doc) => { setDialog(null); changed(); if (doc.status === 'pending') setTab('approvals'); }} />}

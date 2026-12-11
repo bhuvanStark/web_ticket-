@@ -101,6 +101,7 @@ export function printDeliveryChallan(doc) {
       ${doc.site ? `<div>${esc(doc.site)}</div>` : ''}
       ${address ? `<div class="addr">${esc(address)}</div>` : ''}
       ${doc.address?.contact_person || doc.address?.phone ? `<div class="addr">${esc([doc.address.contact_person, doc.address.phone].filter(Boolean).join(' · '))}</div>` : ''}
+      ${doc.address?.gstin ? `<div class="addr">GSTIN: ${esc(doc.address.gstin)}</div>` : ''}
     </div>
     <div class="box"><div class="label">Reference</div><div class="kv">
       <span>Client PO</span><span>${esc(doc.po_reference || '—')}</span>

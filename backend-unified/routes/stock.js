@@ -53,14 +53,19 @@ router.patch('/categories/:id', write, handle((req) => stock.renameCategory(req.
 router.delete('/categories/:id', write, handle((req) => stock.deleteCategory(req.params.id)));
 router.get('/items/:id', office, handle((req) => stock.getItemDetail(req.params.id, mode(req))));
 router.post('/items', write, handle((req) => stock.createItem(req.body || {}, me(req)), 201));
+// Excel import (dry_run: true previews it)
+router.post('/items/import', write, handle((req) => stock.importStockItems(req.body || {}, me(req))));
 router.patch('/items/:id', write, handle((req) => stock.updateItem(req.params.id, req.body || {}, me(req))));
-router.delete('/items/:id', write, handle((req) => stock.deleteItem(req.params.id)));
+// No stock history: deleted. With history: archived ({ archive: true } confirms).
+router.delete('/items/:id', write, handle((req) => stock.deleteItem(req.params.id, req.body || {}, me(req))));
+router.post('/items/:id/restore', write, handle((req) => stock.restoreItem(req.params.id, me(req))));
 
 // Lookups for the forms
 router.get('/vendors', office, handle(() => stock.listVendors()));
 router.post('/vendors', write, handle((req) => stock.createVendor(req.body || {}, me(req)), 201));
-router.get('/customers', write, handle((req) => stock.listCustomers(req.query)));
-router.get('/customers/:id/sites', write, handle((req) => stock.listSites(req.params.id)));
+router.get('/customers', write, handle(() => stock.listCustomers()));
+router.post('/customers', write, handle((req) => stock.createCustomer(req.body || {}, me(req)), 201));
+router.patch('/customers/:id', write, handle((req) => stock.updateCustomer(req.params.id, req.body || {})));
 router.get('/tickets', write, handle((req) => stock.listTickets(req.query)));
 router.get('/technicians', office, handle(() => stock.listTechnicians()));
 

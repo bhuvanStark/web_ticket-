@@ -2,12 +2,12 @@
 // editor: pick an item, then a quantity (or, for serial-tracked items, the
 // exact units). The server re-checks everything; this only guides.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PackagePlus, Truck, Wrench, AlertTriangle, RotateCcw, Trash2, Scale, Search, Plus, X, Loader2, CheckCircle2, Undo2 } from 'lucide-react';
+import { PackagePlus, Truck, Wrench, AlertTriangle, RotateCcw, Trash2, Scale, Search, Plus, X, Loader2, CheckCircle2, Undo2, Pencil } from 'lucide-react';
 import { Modal } from '../quotes/catalogShared';
 import { similarNames, exactMatch } from '../quotes/catalogShared';
 import {
-  fetchStockItems, fetchStockItem, fetchStockVendors, createStockVendor, fetchStockCustomers, fetchStockSites,
-  fetchStockTickets, createStockDocument
+  fetchStockItems, fetchStockItem, fetchStockVendors, createStockVendor, fetchStockCustomers, createStockCustomer, updateStockCustomer,
+  fetchStockTickets, fetchStockDocuments, createStockDocument
 } from '../../services/stockApiService';
 import { istToday, newRequestKey, parseSerials, formatQty } from './stockShared';
 
@@ -25,6 +25,9 @@ const AVAILABLE = { store: 'qty_store', faulty: 'qty_faulty' };
 const STATE_WORD = { store: 'in store', faulty: 'faulty' };
 
 const input = 'w-full px-3 py-2 border border-[#E4E7EC] rounded-lg text-sm text-[#172033] bg-white outline-none focus:border-[#004898] focus:ring-2 focus:ring-[#004898]/10';
+// Number boxes: no spinner arrows (on phones they squeeze the digits out of
+// the box), centred digits, and 16px on phones so iOS doesn't zoom in.
+const numInput = `${input} min-w-0 tabular-nums text-center max-sm:text-base [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`;
 const Field = ({ label, children, hint }) => (
   <div className="min-w-0">
     <label className="form-label">{label}</label>
@@ -98,46 +101,98 @@ const VendorField = ({ value, onChange }) => {
   );
 };
 
-// ---- customer (master or one-off) and site ----
-const CustomerField = ({ customer, onChange }) => {
-  const [q, setQ] = useState('');
-  const [list, setList] = useState([]);
-  const term = useDebounced(q);
-  useEffect(() => {
-    if (customer) return;
-    let alive = true;
-    fetchStockCustomers(term).then((rows) => { if (alive) setList(rows); }).catch(() => {});
-    return () => { alive = false; };
-  }, [term, customer]);
-  if (customer) {
-    return (
-      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#B3D1F2] bg-[#F5F9FE]">
-        <div className="min-w-0">
-          <p className="text-sm font-bold text-[#172033] truncate">{customer.name}</p>
-          <p className="text-[11px] text-[#667085]">{customer.id ? 'From the customer list' : 'One-off customer (not in the customer list)'}</p>
-        </div>
-        <button type="button" onClick={() => { onChange(null); setQ(''); }} className="p-1 rounded text-[#667085] hover:text-[#B42318]" title="Change customer"><X className="w-4 h-4" /></button>
+// ---- customer: the stock module's own list, like vendors ----
+const EMPTY_CUSTOMER = { name: '', gstin: '', address: '', city: '', contact_person: '', phone: '' };
+
+const CustomerForm = ({ customer, customers, onCancel, onSaved, onPick }) => {
+  const isEdit = Boolean(customer?.id);
+  const [form, setForm] = useState(() => ({ ...EMPTY_CUSTOMER, ...Object.fromEntries(Object.entries(customer || {}).map(([k, v]) => [k, v ?? ''])) }));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setError(''); };
+  const others = useMemo(() => customers.filter((c) => c.id !== customer?.id), [customers, customer]);
+  const matches = useMemo(() => similarNames(form.name, others).slice(0, 5), [form.name, others]);
+  const exact = exactMatch(form.name, others);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const body = { ...form, name: form.name.trim() };
+      onSaved(isEdit ? await updateStockCustomer(customer.id, body) : await createStockCustomer(body));
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="rounded-xl border border-[#FEC84B] bg-[#FFFCF5] p-3 space-y-2">
+      <p className="text-[11px] text-[#93370D]">{isEdit
+        ? <><b>Edit customer.</b> The change shows on this customer's challans, old ones too.</>
+        : <><b>Check the list first.</b> Only add a customer that isn't there under a slightly different spelling.</>}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-[2fr_1fr] gap-2">
+        <input autoFocus value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="Customer name *, e.g. Infosys Ltd" className={input} />
+        <input value={form.gstin} onChange={(e) => set('gstin', e.target.value)} placeholder="GSTIN (optional)" className={`${input} font-mono`} />
       </div>
+      <textarea value={form.address} onChange={(e) => set('address', e.target.value)} rows={2} placeholder="Address (printed on the challan)" className={input} />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <input value={form.city} onChange={(e) => set('city', e.target.value)} placeholder="City" className={input} />
+        <input value={form.contact_person} onChange={(e) => set('contact_person', e.target.value)} placeholder="Contact person" className={input} />
+        <input value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="Phone" className={input} />
+      </div>
+      {matches.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-[#B54708]">{exact ? 'Already exists' : 'Looks similar'}</span>
+          {matches.map((m) => (
+            <button key={m.id} type="button" onClick={() => onPick(m.id)}
+              className="text-xs font-semibold bg-white border border-[#E4E7EC] hover:border-[#004898] rounded-lg px-2 py-1">Use “{m.name}”</button>
+          ))}
+        </div>
+      )}
+      {error && <p className="text-[11px] font-semibold text-[#B42318]">{error}</p>}
+      <div className="flex gap-2 justify-end">
+        <button type="button" onClick={onCancel} className="btn btn-secondary text-xs">Cancel</button>
+        <button type="button" onClick={save} disabled={busy || !form.name.trim() || Boolean(exact)} className="btn btn-primary text-xs disabled:opacity-50">
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : isEdit ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+          {isEdit ? 'Save customer' : 'Add customer'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const CustomerField = ({ value, onChange }) => {
+  const [customers, setCustomers] = useState([]);
+  const [editing, setEditing] = useState(null);
+  useEffect(() => { fetchStockCustomers().then(setCustomers).catch(() => {}); }, []);
+  const current = customers.find((c) => c.id === value);
+
+  if (editing) {
+    return (
+      <CustomerForm customer={editing === 'new' ? null : current} customers={customers} onCancel={() => setEditing(null)}
+        onPick={(id) => { onChange(id); setEditing(null); }}
+        onSaved={(c) => {
+          setCustomers((list) => [...list.filter((x) => x.id !== c.id), c].sort((a, b) => a.name.localeCompare(b.name)));
+          onChange(c.id);
+          setEditing(null);
+        }} />
     );
   }
   return (
     <div className="space-y-1.5">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the customer list, or type a name" className={input} />
-      <div className="max-h-40 overflow-y-auto rounded-lg border border-[#E4E7EC] divide-y divide-[#F2F4F7] bg-white">
-        {list.map((c) => (
-          <button key={c.id} type="button" onClick={() => onChange({ id: c.id, name: c.name })}
-            className="w-full text-left px-3 py-2 text-xs hover:bg-[#EFF5FC] flex justify-between gap-2">
-            <span className="font-semibold text-[#172033] truncate">{c.name}</span><span className="text-[#98A2B3] shrink-0">{c.city || ''}</span>
-          </button>
-        ))}
-        {q.trim() && (
-          <button type="button" onClick={() => onChange({ id: null, name: q.trim() })}
-            className="w-full text-left px-3 py-2 text-xs font-bold text-[#004898] hover:bg-[#EFF5FC]">
-            Use “{q.trim()}” as a one-off customer
-          </button>
-        )}
-        {!list.length && !q.trim() && <p className="px-3 py-2 text-xs text-[#98A2B3]">No customers found.</p>}
-      </div>
+      <select value={value} onChange={(e) => (e.target.value === '__new' ? setEditing('new') : onChange(e.target.value))} className={`${input} font-semibold`}>
+        <option value="">Choose a customer…</option>
+        {customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.city ? ` · ${c.city}` : ''}</option>)}
+        <option value="__new">+ New customer…</option>
+      </select>
+      {current && (
+        <div className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC]">
+          <p className="text-[11px] text-[#475467] min-w-0">
+            {[current.address, current.city].filter(Boolean).join(', ') || <span className="text-[#B54708]">No address yet. Add one so it prints on the challan.</span>}
+            {(current.contact_person || current.phone || current.gstin) && (
+              <span className="block text-[#98A2B3]">{[current.contact_person, current.phone, current.gstin && `GSTIN ${current.gstin}`].filter(Boolean).join(' · ')}</span>
+            )}
+          </p>
+          <button type="button" onClick={() => setEditing('edit')} className="shrink-0 p-1 rounded text-[#667085] hover:text-[#004898]" title="Edit customer"><Pencil className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
     </div>
   );
 };
@@ -213,6 +268,16 @@ const ItemSearch = ({ from, onPick, exclude }) => {
     return () => { alive = false; };
   }, [term, open, from]);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
+  // Faulty stock exists only once the Super Admin approves a "Mark as
+  // faulty" request, so an empty list says how many are still waiting.
+  const [pendingFaulty, setPendingFaulty] = useState(0);
+  useEffect(() => {
+    if (from !== 'faulty') return;
+    fetchStockDocuments({ type: 'faulty', status: 'pending', limit: 1 }).then((d) => setPendingFaulty(d.total)).catch(() => {});
+  }, [from]);
+  const emptyText = from !== 'faulty' ? 'No items match.'
+    : `${term.trim() ? `No faulty item matches “${term.trim()}”.` : 'Nothing is marked faulty right now.'} Items show here once the Super Admin approves a “Mark as faulty” request${
+      pendingFaulty ? ` (${pendingFaulty} waiting for approval).` : '.'}`;
   // The list closes a moment after blur (so a click on it still lands);
   // coming back before then must cancel that close.
   const show = () => { clearTimeout(closeTimer.current); setOpen(true); };
@@ -224,7 +289,7 @@ const ItemSearch = ({ from, onPick, exclude }) => {
         placeholder="Add an item: search brand, model no or name" className={`${input} pl-9`} />
       {open && (
         <div className="absolute z-10 left-0 right-0 mt-1 max-h-64 overflow-y-auto rounded-xl border border-[#E4E7EC] bg-white shadow-lg divide-y divide-[#F2F4F7]">
-          {rows.length === 0 ? <p className="px-3 py-3 text-xs text-[#98A2B3]">No items match.</p> : rows.map((it) => {
+          {rows.length === 0 ? <p className="px-3 py-3 text-xs text-[#98A2B3]">{emptyText}</p> : rows.map((it) => {
             const avail = from ? it[AVAILABLE[from]] : null;
             const used = exclude.has(it.id);
             return (
@@ -284,12 +349,12 @@ const LineRow = ({ line, from, isNew, withCost, onChange, onRemove }) => {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
         <Field label="Qty">
           {it.serialised
-            ? <div className={`${input} bg-[#F8FAFC] font-bold`}>{isNew ? typed.length : line.serials.length}</div>
-            : <input type="number" min="1" max={avail ?? undefined} value={line.qty} onChange={(e) => onChange({ qty: e.target.value })} className={`${input} font-bold`} />}
+            ? <div className={`${numInput} bg-[#F8FAFC] font-bold`}>{isNew ? typed.length : line.serials.length}</div>
+            : <input type="number" min="1" max={avail ?? undefined} value={line.qty} onChange={(e) => onChange({ qty: e.target.value })} className={`${numInput} font-bold`} />}
         </Field>
         {withCost && (
-          <Field label="Unit cost (₹) *">
-            <input type="number" min="0" step="0.01" value={line.unit_cost} onChange={(e) => onChange({ unit_cost: e.target.value })} className={`${input} text-right`} placeholder="0" />
+          <Field label="Unit cost (₹)">
+            <input type="number" min="0" step="0.01" value={line.unit_cost} onChange={(e) => onChange({ unit_cost: e.target.value })} className={`${numInput} !text-right`} placeholder="Optional" />
           </Field>
         )}
       </div>
@@ -316,10 +381,9 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
   const [vendorId, setVendorId] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState('');
-  const [customer, setCustomer] = useState(null);
-  const [sites, setSites] = useState([]);
-  const [siteId, setSiteId] = useState('');
-  const [siteText, setSiteText] = useState('');
+  const [invoiceTaken, setInvoiceTaken] = useState(null);
+  const [customerId, setCustomerId] = useState('');
+  const [site, setSite] = useState('');
   const [po, setPo] = useState('');
   const [returnable, setReturnable] = useState(false);
   const [returnBy, setReturnBy] = useState('');
@@ -336,27 +400,39 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
   const isNew = from === null;
   const withCost = type === 'inward';
 
-  useEffect(() => {
-    setSites([]); setSiteId('');
-    if (!customer?.id) return;
-    fetchStockSites(customer.id).then(setSites).catch(() => {});
-  }, [customer]);
   // Changing a correction's direction changes which units are valid.
   useEffect(() => { setLines([]); }, [direction]);
 
   const addItem = (item) => setLines((ls) => [...ls, { key: ++keySeq, item, qty: 1, unit_cost: '', serialText: '', serials: [] }]);
   const exclude = useMemo(() => new Set(lines.map((l) => l.item.id)), [lines]);
 
+  // The same vendor invoice no can't be entered twice (any vendor). Checked
+  // as you type; the server checks again on save.
+  const invoiceKey = useDebounced(type === 'inward' ? invoiceNo.trim().toLowerCase() : '', 400);
+  useEffect(() => {
+    setInvoiceTaken(null);
+    if (!invoiceKey) return undefined;
+    let alive = true;
+    fetchStockDocuments({ type: 'inward', search: invoiceKey, limit: 50 })
+      .then(({ rows }) => {
+        const hit = rows.find((d) => d.status !== 'withdrawn' && String(d.vendor_invoice_no || '').trim().toLowerCase() === invoiceKey);
+        if (alive) setInvoiceTaken(hit || null);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [invoiceKey]);
+
   const submit = async (e) => {
     e.preventDefault();
     setError('');
     if (!lines.length) return setError('Add at least one item');
     const body = { doc_type: type, request_key: requestKey.current, doc_date: docDate, notes };
+    if (type === 'inward' && invoiceTaken) return setError(`Invoice no ${invoiceNo.trim()} is already entered on ${invoiceTaken.doc_no}. Check the number.`);
     if (type === 'inward') Object.assign(body, { vendor_id: vendorId, vendor_invoice_no: invoiceNo, vendor_invoice_date: invoiceDate || null });
     if (type === 'dc') {
-      if (!customer) return setError('Choose or type a customer');
+      if (!customerId) return setError('Choose a customer');
       Object.assign(body, {
-        customer_id: customer.id, customer_name: customer.name, location_id: siteId || null, site: siteId ? null : siteText,
+        customer_id: customerId, site,
         po_reference: po, returnable, return_by: returnable ? returnBy || null : null
       });
     }
@@ -388,23 +464,24 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
         {type === 'inward' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="sm:col-span-2"><Field label="Vendor *"><VendorField value={vendorId} onChange={setVendorId} /></Field></div>
-            <Field label="Vendor invoice no *"><input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} className={`${input} font-mono`} placeholder="RIL/BLR/88213" /></Field>
+            <Field label="Vendor invoice no *">
+              <input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} aria-invalid={Boolean(invoiceTaken)}
+                className={`${input} font-mono ${invoiceTaken ? '!border-[#F04438] focus:!ring-[#F04438]/10' : ''}`} placeholder="RIL/BLR/88213" />
+              {invoiceTaken && (
+                <p className="text-[11px] font-semibold text-[#D92D20] mt-1 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />Already entered on {invoiceTaken.doc_no}{invoiceTaken.vendor_name ? ` (${invoiceTaken.vendor_name})` : ''}
+                </p>
+              )}
+            </Field>
             <Field label="Invoice date"><input type="date" value={invoiceDate} max={istToday()} onChange={(e) => setInvoiceDate(e.target.value)} className={input} /></Field>
           </div>
         )}
         {type === 'dc' && (
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Customer *"><CustomerField customer={customer} onChange={setCustomer} /></Field>
+              <Field label="Customer *"><CustomerField value={customerId} onChange={setCustomerId} /></Field>
               <div className="space-y-3">
-                <Field label="Site">
-                  {sites.length ? (
-                    <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className={input}>
-                      <option value="">No specific site</option>
-                      {sites.map((s) => <option key={s.id} value={s.id}>{s.name}{s.area || s.city ? ` · ${[s.area, s.city].filter(Boolean).join(', ')}` : ''}</option>)}
-                    </select>
-                  ) : <input value={siteText} onChange={(e) => setSiteText(e.target.value)} className={input} placeholder="e.g. Whitefield, Tower B" />}
-                </Field>
+                <Field label="Site"><input value={site} onChange={(e) => setSite(e.target.value)} className={input} placeholder="Optional, e.g. Whitefield, Tower B" /></Field>
                 <Field label="Client PO"><input value={po} onChange={(e) => setPo(e.target.value)} className={`${input} font-mono`} placeholder="Optional" /></Field>
               </div>
             </div>
@@ -545,8 +622,8 @@ export const SettleDialog = ({ group, onClose, onSaved, showToast }) => {
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2 max-w-sm">
-                  <Field label="Back to store"><input type="number" min="0" max={l.outstanding} value={p.ret} onChange={(e) => setPlan((pl) => ({ ...pl, [l.item_id]: { ...pl[l.item_id], ret: e.target.value } }))} className={input} placeholder="0" /></Field>
-                  <Field label={usedWord}><input type="number" min="0" max={l.outstanding} value={p.used} onChange={(e) => setPlan((pl) => ({ ...pl, [l.item_id]: { ...pl[l.item_id], used: e.target.value } }))} className={input} placeholder="0" /></Field>
+                  <Field label="Back to store"><input type="number" min="0" max={l.outstanding} value={p.ret} onChange={(e) => setPlan((pl) => ({ ...pl, [l.item_id]: { ...pl[l.item_id], ret: e.target.value } }))} className={numInput} placeholder="0" /></Field>
+                  <Field label={usedWord}><input type="number" min="0" max={l.outstanding} value={p.used} onChange={(e) => setPlan((pl) => ({ ...pl, [l.item_id]: { ...pl[l.item_id], used: e.target.value } }))} className={numInput} placeholder="0" /></Field>
                 </div>
               )}
             </div>

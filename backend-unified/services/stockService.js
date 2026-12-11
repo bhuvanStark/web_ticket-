@@ -1,7 +1,8 @@
 // Stock Register (migration 058). The store's physical stock: a Brand >
 // Category > Item catalog of its own, and documents that move stock between
-// states (store / out / client / faulty / gone). Reads tickets, customers,
-// locations and technicians; writes only stock_* tables.
+// states (store / out / client / faulty / gone). Customers and vendors are
+// its own lists (stock_customers / stock_vendors); it reads only tickets and
+// technicians from the rest of the app and writes only stock_* tables.
 import { query, withTransaction } from '../config/database.js';
 
 const fail = (status, message, details) => Object.assign(new Error(message), { status, details });
@@ -118,11 +119,11 @@ export async function setStockManager(backOfficeId, enabled, adminId) {
 export async function listBrands() {
   const { rows } = await query(`
     SELECT b.id, b.name, b.created_at, b.updated_at,
-           (SELECT count(*)::int FROM stock_items i WHERE i.brand_id = b.id) AS item_count,
+           (SELECT count(*)::int FROM stock_items i WHERE i.brand_id = b.id AND i.archived_at IS NULL) AS item_count,
            COALESCE((
              SELECT json_agg(json_build_object(
                       'id', c.id, 'name', c.name,
-                      'item_count', (SELECT count(*) FROM stock_items i WHERE i.brand_id = b.id AND i.category_id = c.id)
+                      'item_count', (SELECT count(*) FROM stock_items i WHERE i.brand_id = b.id AND i.category_id = c.id AND i.archived_at IS NULL)
                     ) ORDER BY lower(c.name))
                FROM stock_brand_categories bc JOIN stock_categories c ON c.id = bc.category_id
               WHERE bc.brand_id = b.id), '[]') AS categories
@@ -151,8 +152,11 @@ export async function renameBrand(id, body) {
 }
 
 export async function deleteBrand(id) {
-  const { rows } = await query('SELECT count(*)::int AS n FROM stock_items WHERE brand_id = $1', [uuid(id, 'Brand')]);
-  if (rows[0].n > 0) throw fail(400, `This brand still has ${rows[0].n} item(s).`);
+  const { rows } = await query(
+    'SELECT count(*)::int AS n, count(*) FILTER (WHERE archived_at IS NOT NULL)::int AS archived FROM stock_items WHERE brand_id = $1',
+    [uuid(id, 'Brand')]
+  );
+  if (rows[0].n > 0) throw fail(400, `This brand still has ${rows[0].n} item(s)${rows[0].archived ? `, ${rows[0].archived} of them archived` : ''}.`);
   const { rowCount } = await query('DELETE FROM stock_brands WHERE id = $1', [id]);
   if (!rowCount) throw fail(404, 'Brand not found');
 }
@@ -160,7 +164,7 @@ export async function deleteBrand(id) {
 export async function listCategories() {
   const { rows } = await query(`
     SELECT c.id, c.name,
-           (SELECT count(*)::int FROM stock_items i WHERE i.category_id = c.id) AS item_count,
+           (SELECT count(*)::int FROM stock_items i WHERE i.category_id = c.id AND i.archived_at IS NULL) AS item_count,
            (SELECT count(*)::int FROM stock_brand_categories bc WHERE bc.category_id = c.id) AS group_count
       FROM stock_categories c
      ORDER BY lower(c.name)`);
@@ -197,10 +201,11 @@ export async function renameCategory(id, body) {
 export async function deleteCategory(id) {
   const { rows } = await query(
     `SELECT (SELECT count(*)::int FROM stock_items WHERE category_id = $1) AS items,
+            (SELECT count(*)::int FROM stock_items WHERE category_id = $1 AND archived_at IS NOT NULL) AS archived,
             (SELECT count(*)::int FROM stock_brand_categories WHERE category_id = $1) AS brands`,
     [uuid(id, 'Category')]
   );
-  if (rows[0].items > 0) throw fail(400, `This category still has ${rows[0].items} item(s).`);
+  if (rows[0].items > 0) throw fail(400, `This category still has ${rows[0].items} item(s)${rows[0].archived ? `, ${rows[0].archived} of them archived` : ''}.`);
   if (rows[0].brands > 0) throw fail(400, `${rows[0].brands} brand(s) still use this category. Remove it from them first.`);
   const { rowCount } = await query('DELETE FROM stock_categories WHERE id = $1', [id]);
   if (!rowCount) throw fail(404, 'Category not found');
@@ -229,10 +234,12 @@ const ITEM_SELECT = `
          i.serialised, i.min_qty, i.qty_store, i.qty_out, i.qty_faulty, i.qty_client, i.avg_cost,
          (SELECT max(d.posted_at) FROM stock_movements m JOIN stock_documents d ON d.id = m.document_id
            WHERE m.item_id = i.id AND d.posted_at IS NOT NULL) AS last_movement_at,
+         i.archived_at, i.archive_reason, ab.full_name AS archived_by_name,
          i.created_at, i.updated_at
     FROM stock_items i
     JOIN stock_brands b ON b.id = i.brand_id
-    JOIN stock_categories c ON c.id = i.category_id`;
+    JOIN stock_categories c ON c.id = i.category_id
+    LEFT JOIN back_office ab ON ab.id = i.archived_by`;
 
 // Technicians never see what the company paid.
 const itemRow = (row, mode) => {
@@ -271,8 +278,10 @@ const STATUS_SQL = {
   faulty: 'i.qty_faulty > 0'
 };
 
-export async function listItems({ search, brand_id, category_id, status, page = 1, limit = 50 } = {}, mode) {
-  const where = [];
+// Archived items are left out unless archived=1, which lists only them.
+export async function listItems({ search, brand_id, category_id, status, archived, page = 1, limit = 50 } = {}, mode) {
+  const onlyArchived = archived === true || archived === '1' || archived === 'true';
+  const where = [onlyArchived ? 'i.archived_at IS NOT NULL' : 'i.archived_at IS NULL'];
   const values = [];
   if (brand_id) { values.push(uuid(brand_id, 'Brand')); where.push(`i.brand_id = $${values.length}`); }
   if (category_id) { values.push(uuid(category_id, 'Category')); where.push(`i.category_id = $${values.length}`); }
@@ -287,25 +296,30 @@ export async function listItems({ search, brand_id, category_id, status, page = 
     where.push(`(i.name ILIKE ${p} OR i.model_no ILIKE ${p} OR b.name ILIKE ${p} OR c.name ILIKE ${p}
                  OR EXISTS (SELECT 1 FROM stock_serials s WHERE s.item_id = i.id AND s.serial ILIKE ${p}))`);
   }
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const whereSql = `WHERE ${where.join(' AND ')}`;
   const size = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 200);
   const offset = (Math.max(Number.parseInt(page, 10) || 1, 1) - 1) * size;
+  const order = onlyArchived ? 'i.archived_at DESC' : 'lower(b.name), lower(c.name), lower(i.name)';
   const [{ rows }, { rows: countRows }] = await Promise.all([
-    query(`${ITEM_SELECT} ${whereSql} ORDER BY lower(b.name), lower(c.name), lower(i.name) LIMIT ${size} OFFSET ${offset}`, values),
+    query(`${ITEM_SELECT} ${whereSql} ORDER BY ${order} LIMIT ${size} OFFSET ${offset}`, values),
     query(`SELECT count(*)::int AS n FROM stock_items i
              JOIN stock_brands b ON b.id = i.brand_id JOIN stock_categories c ON c.id = i.category_id ${whereSql}`, values)
   ]);
   return { rows: rows.map((r) => itemRow(r, mode)), total: countRows[0].n, page: offset / size + 1, limit: size };
 }
 
+// Archived items are out of the counts and the value; units still out with
+// a technician stay in "units out", matching the Out list.
 export async function stockSummary(mode) {
+  const active = 'i.archived_at IS NULL';
   const { rows } = await query(`
-    SELECT count(*)::int AS items,
-           count(*) FILTER (WHERE ${STATUS_SQL.low})::int AS low,
-           count(*) FILTER (WHERE ${STATUS_SQL.out})::int AS out_of_stock,
+    SELECT count(*) FILTER (WHERE ${active})::int AS items,
+           count(*) FILTER (WHERE ${active} AND ${STATUS_SQL.low})::int AS low,
+           count(*) FILTER (WHERE ${active} AND ${STATUS_SQL.out})::int AS out_of_stock,
            COALESCE(sum(qty_out), 0)::int AS units_out,
-           COALESCE(sum(qty_faulty), 0)::int AS units_faulty,
-           COALESCE(sum(qty_store * avg_cost), 0)::numeric(16, 2) AS value
+           COALESCE(sum(qty_faulty) FILTER (WHERE ${active}), 0)::int AS units_faulty,
+           COALESCE(sum(qty_store * avg_cost) FILTER (WHERE ${active}), 0)::numeric(16, 2) AS value,
+           count(*) FILTER (WHERE i.archived_at IS NOT NULL)::int AS archived
       FROM stock_items i`);
   const { rows: pending } = await query("SELECT count(*)::int AS n FROM stock_documents WHERE status = 'pending'");
   const summary = { ...rows[0], value: Number(rows[0].value), pending_approvals: pending[0].n };
@@ -321,6 +335,11 @@ async function getItem(id, mode, db = { query }) {
 
 export async function createItem(body, userId) {
   const item = parseItem(body);
+  const { rowCount: archivedTwin } = await query(
+    'SELECT 1 FROM stock_items WHERE brand_id = $1 AND lower(btrim(model_no)) = lower($2) AND archived_at IS NOT NULL',
+    [item.brand_id, item.model_no]
+  );
+  if (archivedTwin) throw fail(400, 'An archived item has this brand and model no. Restore it from the Archived tab instead.');
   const id = await withTransaction(async (client) => {
     await client.query('INSERT INTO stock_brand_categories (brand_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
       [item.brand_id, item.category_id]).catch(itemTaken);
@@ -338,10 +357,11 @@ export async function updateItem(id, body, userId) {
   const item = parseItem(body);
   await withTransaction(async (client) => {
     const { rows } = await client.query(
-      'SELECT serialised, qty_store + qty_out + qty_faulty + qty_client AS moved FROM stock_items WHERE id = $1 FOR UPDATE',
+      'SELECT serialised, archived_at, qty_store + qty_out + qty_faulty + qty_client AS moved FROM stock_items WHERE id = $1 FOR UPDATE',
       [uuid(id, 'Item')]
     );
     if (!rows[0]) throw fail(404, 'Item not found');
+    if (rows[0].archived_at) throw fail(400, 'This item is archived. Restore it before editing.');
     // Serial tracking can't be switched once units exist: earlier moves have none.
     const used = rows[0].moved > 0 || (await client.query('SELECT 1 FROM stock_movements WHERE item_id = $1 LIMIT 1', [id])).rowCount > 0;
     if (used && rows[0].serialised !== item.serialised) {
@@ -358,11 +378,54 @@ export async function updateItem(id, body, userId) {
   return getItem(id);
 }
 
-export async function deleteItem(id) {
-  const { rowCount: used } = await query('SELECT 1 FROM stock_movements WHERE item_id = $1 LIMIT 1', [uuid(id, 'Item')]);
-  if (used) throw fail(400, 'This item has stock history and cannot be deleted');
-  const { rowCount } = await query('DELETE FROM stock_items WHERE id = $1', [id]);
-  if (!rowCount) throw fail(404, 'Item not found');
+// An item that never moved is deleted outright. One with stock history is
+// archived instead (body.archive must be true: the user saw the warning), so
+// its ledger, serials and documents stay whole. Units it still holds are
+// frozen until it is restored; parts out with technicians can still be
+// returned or settled. Not while a request on it waits for approval.
+export async function deleteItem(id, body, userId) {
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `SELECT archived_at, qty_store, qty_out, qty_faulty, qty_client,
+              EXISTS (SELECT 1 FROM stock_movements m WHERE m.item_id = stock_items.id) AS has_history
+         FROM stock_items WHERE id = $1 FOR UPDATE`,
+      [uuid(id, 'Item')]
+    );
+    const item = rows[0];
+    if (!item) throw fail(404, 'Item not found');
+    if (item.archived_at) throw fail(409, 'This item is already archived');
+    if (!item.has_history && item.qty_store + item.qty_out + item.qty_faulty + item.qty_client === 0) {
+      await client.query('DELETE FROM stock_items WHERE id = $1', [id]);
+      return { deleted: true, archived: false };
+    }
+    if (body?.archive !== true) throw fail(409, 'This item has stock history, so it will be archived instead of deleted. Confirm to archive it.');
+    const { rows: pending } = await client.query(
+      `SELECT DISTINCT d.doc_no FROM stock_documents d JOIN stock_movements m ON m.document_id = d.id
+        WHERE m.item_id = $1 AND d.status = 'pending' ORDER BY d.doc_no`,
+      [id]
+    );
+    if (pending.length) {
+      throw fail(400, `${pending.map((p) => p.doc_no).join(', ')} on this item is waiting for approval. Approve, reject or withdraw it first.`);
+    }
+    await client.query(
+      'UPDATE stock_items SET archived_at = now(), archived_by = $2, archive_reason = $3, updated_by = $2 WHERE id = $1',
+      [id, userId, text(body.reason, 'Reason', 500)]
+    );
+    return { deleted: false, archived: true, item: await getItem(id, undefined, client) };
+  });
+}
+
+export async function restoreItem(id, userId) {
+  const { rowCount } = await query(
+    `UPDATE stock_items SET archived_at = NULL, archived_by = NULL, archive_reason = NULL, updated_by = $2
+      WHERE id = $1 AND archived_at IS NOT NULL`,
+    [uuid(id, 'Item'), userId]
+  );
+  if (!rowCount) {
+    const { rowCount: exists } = await query('SELECT 1 FROM stock_items WHERE id = $1', [id]);
+    throw exists ? fail(409, 'This item is not archived') : fail(404, 'Item not found');
+  }
+  return getItem(id);
 }
 
 // Item page: the item, its serials, and its ledger.
@@ -387,7 +450,7 @@ export async function getItemDetail(id, mode) {
 }
 
 // ============================================
-// LOOKUPS: vendors, customers, sites, tickets, technicians
+// LOOKUPS: vendors, customers, tickets, technicians
 // ============================================
 
 const likeTerm = (s) => `%${String(s || '').trim().replace(/[%_\\]/g, '\\$&')}%`;
@@ -407,25 +470,49 @@ export async function createVendor(body, userId) {
   return rows[0];
 }
 
-const CUSTOMER_NAME = "COALESCE(NULLIF(btrim(c.company_name), ''), c.name)";
+// Stock customers: the challan's "Deliver to". A list of the module's own,
+// separate from the main customer accounts.
+const CUSTOMER_COLUMNS = 'id, name, gstin, address, city, contact_person, phone';
 
-export async function listCustomers({ search } = {}) {
-  const term = String(search || '').trim();
-  const { rows } = await query(
-    `SELECT c.id, ${CUSTOMER_NAME} AS name, c.city FROM customers c
-      ${term ? `WHERE ${CUSTOMER_NAME} ILIKE $1 OR c.name ILIKE $1` : ''}
-      ORDER BY lower(${CUSTOMER_NAME}) LIMIT 30`,
-    term ? [likeTerm(term)] : []
-  );
+function parseCustomer(body) {
+  const gstin = text(body.gstin, 'GSTIN', 20);
+  return {
+    name: text(body.name, 'Customer name', 160, { required: true }),
+    gstin: gstin ? gstin.toUpperCase() : null,
+    address: text(body.address, 'Address', 500),
+    city: text(body.city, 'City', 80),
+    contact_person: text(body.contact_person, 'Contact person', 120),
+    phone: text(body.phone, 'Phone', 40)
+  };
+}
+
+export async function listCustomers() {
+  const { rows } = await query(`SELECT ${CUSTOMER_COLUMNS} FROM stock_customers ORDER BY lower(name)`);
   return rows;
 }
 
-export async function listSites(customerId) {
+export async function createCustomer(body, userId) {
+  const c = parseCustomer(body);
   const { rows } = await query(
-    'SELECT id, name, area, city FROM locations WHERE customer_id = $1 ORDER BY lower(name)',
-    [uuid(customerId, 'Customer')]
-  );
-  return rows;
+    `INSERT INTO stock_customers (name, gstin, address, city, contact_person, phone, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${CUSTOMER_COLUMNS}`,
+    [c.name, c.gstin, c.address, c.city, c.contact_person, c.phone, userId]
+  ).catch(nameTaken('customer'));
+  return rows[0];
+}
+
+// Fixing an address shows on every challan of this customer, old ones too.
+export async function updateCustomer(id, body) {
+  const c = parseCustomer(body);
+  const { rows } = await query(
+    `UPDATE stock_customers SET name = $2, gstin = $3, address = $4, city = $5, contact_person = $6, phone = $7
+      WHERE id = $1 RETURNING ${CUSTOMER_COLUMNS}`,
+    [uuid(id, 'Customer'), c.name, c.gstin, c.address, c.city, c.contact_person, c.phone]
+  ).catch(nameTaken('customer'));
+  if (!rows[0]) throw fail(404, 'Customer not found');
+  // Challans show the current name, as they do for vendors.
+  await query("UPDATE stock_documents SET customer_name = $2 WHERE customer_id = $1 AND doc_type IN ('dc', 'return', 'consume')", [id, c.name]);
+  return rows[0];
 }
 
 // Tickets parts can be issued against: everything not yet resolved.
@@ -507,7 +594,8 @@ function parseLines(raw, { cost = false } = {}) {
     return {
       item_id: uuid(line?.item_id, `${label}: item`),
       qty: int(line?.qty, `${label}: quantity`, { min: 1, max: 100000, required: true }),
-      unit_cost: cost ? money(line?.unit_cost, `${label}: unit cost`, { required: true }) : null,
+      // Optional: a line without a cost leaves the item's average cost as it is.
+      unit_cost: cost ? money(line?.unit_cost, `${label}: unit cost`) : null,
       serials
     };
   });
@@ -519,7 +607,7 @@ async function lockItems(client, itemIds) {
   const ids = [...new Set(itemIds)].sort();
   const { rows } = await client.query(
     `SELECT i.id, i.model_no, i.name, i.serialised, i.qty_store, i.qty_out, i.qty_faulty, i.qty_client, i.avg_cost,
-            b.name AS brand_name
+            i.archived_at, b.name AS brand_name
        FROM stock_items i JOIN stock_brands b ON b.id = i.brand_id
       WHERE i.id = ANY($1::uuid[]) ORDER BY i.id FOR UPDATE OF i`,
     [ids]
@@ -627,6 +715,23 @@ async function outstandingOf(client, parentId) {
   return new Map(rows.map((r) => [r.item_id, { ...r, outstanding: r.issued - r.settled }]));
 }
 
+// A vendor invoice no can be booked on only one Goods In, whichever the
+// vendor (case and spaces ignored). The lock holds until the transaction
+// ends, so two saves of the same number at once can't both pass. The Excel
+// import's opening-stock reference is not an invoice and isn't checked.
+async function assertInvoiceUnused(client, invoiceNo) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('stock-invoice:' || lower($1)))", [invoiceNo]);
+  const { rows } = await client.query(
+    `SELECT d.doc_no, v.name AS vendor_name FROM stock_documents d LEFT JOIN stock_vendors v ON v.id = d.vendor_id
+      WHERE d.doc_type = 'inward' AND d.status <> 'withdrawn' AND lower(btrim(d.vendor_invoice_no)) = lower($1)
+      ORDER BY d.created_at LIMIT 1`,
+    [invoiceNo]
+  );
+  if (rows[0]) {
+    throw fail(409, `Invoice no ${invoiceNo} is already entered on ${rows[0].doc_no}${rows[0].vendor_name ? ` (${rows[0].vendor_name})` : ''}. Check the number.`);
+  }
+}
+
 // Builds the header and lines for each document type. Returns
 // { header, lines, from, to }.
 async function buildDocument(client, type, body) {
@@ -636,34 +741,23 @@ async function buildDocument(client, type, body) {
       const vendorId = uuid(body.vendor_id, 'Vendor');
       const { rowCount } = await client.query('SELECT 1 FROM stock_vendors WHERE id = $1', [vendorId]);
       if (!rowCount) throw fail(400, 'Vendor not found');
+      const invoiceNo = text(body.vendor_invoice_no, 'Vendor invoice no', 60, { required: true });
+      await assertInvoiceUnused(client, invoiceNo);
       Object.assign(header, {
         vendor_id: vendorId,
-        vendor_invoice_no: text(body.vendor_invoice_no, 'Vendor invoice no', 60, { required: true }),
+        vendor_invoice_no: invoiceNo,
         vendor_invoice_date: date(body.vendor_invoice_date, 'Invoice date')
       });
       return { header, lines: parseLines(body.lines, { cost: true }), from: null, to: 'store' };
     }
     case 'dc': {
       const returnable = body.returnable === true;
-      let customerName = text(body.customer_name, 'Customer', 200);
-      let customerId = null;
-      if (body.customer_id) {
-        customerId = uuid(body.customer_id, 'Customer');
-        const { rows } = await client.query(`SELECT ${CUSTOMER_NAME} AS name FROM customers c WHERE c.id = $1`, [customerId]);
-        if (!rows[0]) throw fail(400, 'Customer not found');
-        customerName = rows[0].name;
-      }
-      if (!customerName) throw fail(400, 'Customer is required');
-      let site = text(body.site, 'Site', 200);
-      let locationId = null;
-      if (body.location_id) {
-        locationId = uuid(body.location_id, 'Site');
-        const { rows } = await client.query('SELECT name, customer_id FROM locations WHERE id = $1', [locationId]);
-        if (!rows[0] || rows[0].customer_id !== customerId) throw fail(400, 'That site does not belong to this customer');
-        site = rows[0].name;
-      }
+      if (!body.customer_id) throw fail(400, 'Customer is required');
+      const customerId = uuid(body.customer_id, 'Customer');
+      const { rows } = await client.query('SELECT name FROM stock_customers WHERE id = $1', [customerId]);
+      if (!rows[0]) throw fail(400, 'Customer not found');
       Object.assign(header, {
-        customer_id: customerId, customer_name: customerName, location_id: locationId, site,
+        customer_id: customerId, customer_name: rows[0].name, site: text(body.site, 'Site', 200),
         po_reference: text(body.po_reference, 'PO reference', 80),
         returnable, return_by: returnable ? date(body.return_by, 'Return by') : null
       });
@@ -694,7 +788,7 @@ async function buildDocument(client, type, body) {
       const parentId = uuid(body.parent_id, 'Document');
       const { rows } = await client.query(
         `SELECT id, doc_type, status, returnable, service_request_id, ticket_number, technician_id, customer_id,
-                customer_name, location_id, site
+                customer_name, site
            FROM stock_documents WHERE id = $1 FOR UPDATE`,
         [parentId]
       );
@@ -714,7 +808,7 @@ async function buildDocument(client, type, body) {
       Object.assign(header, {
         parent_id: parentId, service_request_id: parent.service_request_id, ticket_number: parent.ticket_number,
         technician_id: parent.technician_id, customer_id: parent.customer_id, customer_name: parent.customer_name,
-        location_id: parent.location_id, site: parent.site
+        site: parent.site
       });
       return { header, lines, from: 'out', to: type === 'return' ? 'store' : 'client', parentId };
     }
@@ -739,7 +833,7 @@ async function buildDocument(client, type, body) {
 }
 
 const HEADER_FIELDS = ['parent_id', 'vendor_id', 'vendor_invoice_no', 'vendor_invoice_date', 'customer_id', 'customer_name',
-  'location_id', 'site', 'po_reference', 'returnable', 'return_by', 'service_request_id', 'ticket_number', 'technician_id',
+  'site', 'po_reference', 'returnable', 'return_by', 'service_request_id', 'ticket_number', 'technician_id',
   'direction', 'reason', 'notes'];
 
 export async function createDocument(body, userId) {
@@ -761,6 +855,11 @@ export async function createDocument(body, userId) {
       if (requestKey) {
         const { rows: twin } = await client.query('SELECT id FROM stock_documents WHERE request_key = $1', [requestKey]);
         if (twin[0]) return twin[0].id;
+      }
+      // Archived items are frozen; only parts already out can come back or be settled.
+      if (!parentId) {
+        const archived = [...items.values()].find((i) => i.archived_at);
+        if (archived) throw fail(400, `${itemLabel(archived)} is archived. Restore it from the Archived tab first.`);
       }
       await checkLines(client, lines, items, { from, to, parentId });
       const pending = NEEDS_APPROVAL.has(type);
@@ -786,8 +885,9 @@ export async function createDocument(body, userId) {
     });
     return getDocument(id);
   } catch (error) {
-    // Two submits with the same key racing: the second returns the first.
-    if (error.code === '23505' && requestKey && String(error.constraint || '').includes('request_key')) {
+    // Two submits with the same key racing: the second returns the first
+    // (a Goods In twin trips the invoice check instead of the key).
+    if (requestKey && ((error.code === '23505' && String(error.constraint || '').includes('request_key')) || error.status === 409)) {
       const { rows } = await query('SELECT id FROM stock_documents WHERE request_key = $1', [requestKey]);
       if (rows[0]) return getDocument(rows[0].id);
     }
@@ -825,10 +925,250 @@ export async function withdrawDocument(id, userId) {
   return getDocument(id);
 }
 
+// ============================================
+// EXCEL IMPORT: items, with opening stock
+// ============================================
+// A row updates the item with the same Brand + Model No, else adds one;
+// missing brands and categories are created. Opening Qty is taken only while
+// the item has no stock history, so uploading the same sheet twice can never
+// double-count. All opening quantities post together as one Goods In.
+// dry_run returns the per-row plan and saves nothing.
+
+export const MAX_IMPORT_ROWS = 2000;
+const OPENING_VENDOR = 'Opening Stock';
+const YES = new Set(['yes', 'y', 'true', '1']);
+const NO = new Set(['no', 'n', 'false', '0']);
+
+export function parseImportRow(raw, index) {
+  const errors = [];
+  const field = (read) => {
+    try { return read(); } catch (error) { errors.push(error.message); return null; }
+  };
+  const row = {
+    row: Number(raw?.row) || index + 2,
+    brand: field(() => text(raw?.brand, 'Brand', 120, { required: true })),
+    category: field(() => text(raw?.category, 'Category', 120, { required: true })),
+    model_no: field(() => text(raw?.model_no, 'Model No', 100, { required: true })),
+    name: field(() => text(raw?.name, 'Item name', 200, { required: true })),
+    serialised: null,
+    min_qty: field(() => int(raw?.min_qty, 'Low-stock at', { max: 100000 })),
+    qty: field(() => int(raw?.qty, 'Opening Qty', { max: 100000 })) || 0,
+    unit_cost: field(() => money(raw?.unit_cost, 'Unit Cost')),
+    serials: String(raw?.serials ?? '').split(/[\n,;\s]+/).map((s) => s.trim()).filter(Boolean),
+    errors,
+    warnings: []
+  };
+  const flag = String(raw?.serialised ?? '').trim().toLowerCase();
+  if (YES.has(flag)) row.serialised = true;
+  else if (NO.has(flag)) row.serialised = false;
+  else if (flag) errors.push('Serial Tracked must be Yes or No');
+  if (row.serials.some((s) => s.length > 80)) errors.push('A serial number is too long');
+  const seen = new Set();
+  for (const s of row.serials) {
+    if (seen.has(s.toLowerCase())) errors.push(`Serial ${s} is listed twice`);
+    seen.add(s.toLowerCase());
+  }
+  if (row.serials.length && row.serialised === false) errors.push('Serial Tracked is No but serial numbers are listed');
+  // Serials with no qty: one unit per serial.
+  if (row.serials.length && !row.qty) row.qty = row.serials.length;
+  return row;
+}
+
+// Reads only. With `lock`, matched items stay locked until the transaction
+// ends, so two imports at once can't both post opening stock.
+async function planImport(client, rawRows, { lock }) {
+  if (!Array.isArray(rawRows) || !rawRows.length) throw fail(400, 'The file has no item rows');
+  if (rawRows.length > MAX_IMPORT_ROWS) throw fail(400, `Import at most ${MAX_IMPORT_ROWS} rows at a time`);
+  const rows = rawRows.map(parseImportRow);
+  const lower = (s) => s.toLowerCase();
+
+  const firstRow = new Map();
+  for (const r of rows) {
+    if (!r.brand || !r.model_no) continue;
+    const key = `${lower(r.brand)}\u0000${lower(r.model_no)}`;
+    if (firstRow.has(key)) r.errors.push(`Same Brand + Model No as row ${firstRow.get(key)}`);
+    else firstRow.set(key, r.row);
+  }
+
+  const namesOf = (key) => [...new Set(rows.map((r) => r[key]).filter(Boolean).map(lower))];
+  const idsByName = async (table, names) => {
+    const { rows: found } = await client.query(`SELECT id, lower(btrim(name)) AS k FROM ${table} WHERE lower(btrim(name)) = ANY($1::text[])`, [names]);
+    return new Map(found.map((f) => [f.k, f.id]));
+  };
+  const brandIds = await idsByName('stock_brands', namesOf('brand'));
+  const categoryIds = await idsByName('stock_categories', namesOf('category'));
+
+  const known = rows.filter((r) => r.brand && r.model_no && brandIds.has(lower(r.brand)));
+  const { rows: found } = await client.query(
+    `SELECT id, brand_id, lower(btrim(model_no)) AS k, name, category_id, serialised, min_qty, archived_at,
+            qty_store + qty_out + qty_faulty + qty_client AS held
+       FROM stock_items
+      WHERE (brand_id, lower(btrim(model_no))) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
+      ORDER BY id ${lock ? 'FOR UPDATE' : ''}`,
+    [known.map((r) => brandIds.get(lower(r.brand))), known.map((r) => lower(r.model_no))]
+  );
+  // Checked after the lock, so it sees what a concurrent import committed.
+  const { rows: moved } = await client.query(
+    'SELECT DISTINCT item_id FROM stock_movements WHERE item_id = ANY($1::uuid[])', [found.map((f) => f.id)]
+  );
+  const history = new Set(moved.map((m) => m.item_id));
+  const items = new Map(found.map((f) => [`${f.brand_id}|${f.k}`, { ...f, has_history: f.held > 0 || history.has(f.id) }]));
+
+  for (const r of rows) {
+    const brandId = r.brand ? brandIds.get(lower(r.brand)) : null;
+    const existing = brandId && r.model_no ? items.get(`${brandId}|${lower(r.model_no)}`) : null;
+    r.item_id = existing?.id ?? null;
+    r.qty_status = null;
+    if (existing?.archived_at) r.errors.push('This item is archived. Restore it from the Archived tab first, or leave the row out');
+    if (existing?.has_history) {
+      if (r.serialised !== null && r.serialised !== existing.serialised) {
+        r.errors.push(`Serial Tracked can't change once the item has stock history (it is ${existing.serialised ? 'Yes' : 'No'})`);
+      }
+      r.serialised = existing.serialised;
+      if (r.qty > 0) {
+        r.qty_status = 'skipped';
+        r.warnings.push('Already has stock history, so Opening Qty is ignored');
+      }
+    } else {
+      r.serialised = r.serialised ?? (r.serials.length > 0 || Boolean(existing?.serialised));
+      if (r.qty > 0) {
+        r.qty_status = 'opening';
+        if (r.serialised && r.serials.length !== r.qty) {
+          r.errors.push(`List exactly ${r.qty} serial number${r.qty === 1 ? '' : 's'} for this serial-tracked item (found ${r.serials.length})`);
+        }
+      }
+    }
+    if (!r.serialised && r.serials.length && r.qty_status !== 'skipped') r.errors.push('Serial numbers are only kept for serial-tracked items');
+    r.min_qty = r.min_qty ?? existing?.min_qty ?? 0;
+    const categoryId = r.category ? categoryIds.get(lower(r.category)) : null;
+    r.action = !existing ? 'new'
+      : existing.name === r.name && existing.category_id === categoryId && existing.min_qty === r.min_qty
+        && existing.serialised === r.serialised ? 'unchanged' : 'update';
+  }
+
+  const fresh = (key, ids) => [...new Map(rows.filter((r) => r[key] && !ids.has(lower(r[key]))).map((r) => [lower(r[key]), r[key]])).values()];
+  const valid = rows.filter((r) => !r.errors.length);
+  const opening = valid.filter((r) => r.qty_status === 'opening');
+  return {
+    rows,
+    errors: rows.filter((r) => r.errors.length).map((r) => ({ row: r.row, error: r.errors.join('; ') })),
+    brandIds,
+    categoryIds,
+    new_brands: fresh('brand', brandIds),
+    new_categories: fresh('category', categoryIds),
+    summary: {
+      rows: rows.length,
+      new_items: valid.filter((r) => r.action === 'new').length,
+      updated: valid.filter((r) => r.action === 'update').length,
+      unchanged: valid.filter((r) => r.action === 'unchanged').length,
+      opening_items: opening.length,
+      opening_units: opening.reduce((s, r) => s + r.qty, 0),
+      opening_value: Math.round(opening.reduce((s, r) => s + r.qty * (r.unit_cost || 0), 0) * 100) / 100,
+      qty_skipped: valid.filter((r) => r.qty_status === 'skipped').length,
+      with_errors: rows.filter((r) => r.errors.length).length
+    }
+  };
+}
+
+export async function importStockItems(body, userId) {
+  const dryRun = body?.dry_run === true;
+  const docDate = date(body?.doc_date, 'Stock date') || istToday();
+  if (docDate > istToday()) throw fail(400, 'The stock date cannot be in the future');
+  const reference = text(body?.vendor_invoice_no, 'Reference', 60) || 'OPENING';
+  const vendorId = body?.vendor_id ? uuid(body.vendor_id, 'Vendor') : null;
+  const view = (plan) => ({
+    summary: plan.summary,
+    new_brands: plan.new_brands,
+    new_categories: plan.new_categories,
+    rows: plan.rows.map((r) => ({
+      row: r.row, brand: r.brand, category: r.category, model_no: r.model_no, name: r.name, serialised: r.serialised,
+      min_qty: r.min_qty, qty: r.qty, unit_cost: r.unit_cost, serial_count: r.serials.length, action: r.action,
+      qty_status: r.qty_status, errors: r.errors, warnings: r.warnings
+    }))
+  });
+  try {
+    return await withTransaction(async (client) => {
+      const plan = await planImport(client, body?.rows, { lock: !dryRun });
+      if (dryRun) return view(plan);
+      if (plan.errors.length) throw fail(400, `${plan.errors.length} row(s) have errors`, plan.errors);
+
+      const ensure = async (table, name, ids) => {
+        const key = name.toLowerCase();
+        if (!ids.has(key)) {
+          const { rows } = await client.query(
+            `INSERT INTO ${table} (name, created_by) VALUES ($1, $2)
+             ON CONFLICT ((lower(btrim(name)))) DO UPDATE SET name = ${table}.name RETURNING id`,
+            [name, userId]
+          );
+          ids.set(key, rows[0].id);
+        }
+        return ids.get(key);
+      };
+      for (const r of plan.rows) {
+        const brandId = await ensure('stock_brands', r.brand, plan.brandIds);
+        const categoryId = await ensure('stock_categories', r.category, plan.categoryIds);
+        await client.query('INSERT INTO stock_brand_categories (brand_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [brandId, categoryId]);
+        if (r.action === 'new') {
+          const { rows } = await client.query(
+            `INSERT INTO stock_items (brand_id, category_id, model_no, name, serialised, min_qty, created_by, updated_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING id`,
+            [brandId, categoryId, r.model_no, r.name, r.serialised, r.min_qty, userId]
+          );
+          r.item_id = rows[0].id;
+        } else if (r.action === 'update') {
+          await client.query(
+            `UPDATE stock_items SET category_id = $2, name = $3, serialised = $4, min_qty = $5, updated_by = $6 WHERE id = $1`,
+            [r.item_id, categoryId, r.name, r.serialised, r.min_qty, userId]
+          );
+        }
+      }
+
+      let document = null;
+      const opening = plan.rows.filter((r) => r.qty_status === 'opening');
+      if (opening.length) {
+        let vendor = vendorId;
+        if (vendor) {
+          const { rowCount } = await client.query('SELECT 1 FROM stock_vendors WHERE id = $1', [vendor]);
+          if (!rowCount) throw fail(400, 'Vendor not found');
+        } else {
+          const { rows } = await client.query(
+            `INSERT INTO stock_vendors (name, created_by) VALUES ($1, $2)
+             ON CONFLICT ((lower(btrim(name)))) DO UPDATE SET name = stock_vendors.name RETURNING id`,
+            [OPENING_VENDOR, userId]
+          );
+          vendor = rows[0].id;
+        }
+        const { rows: me } = await client.query('SELECT full_name FROM back_office WHERE id = $1', [userId]);
+        const docNo = await nextDocNo(client, 'inward', docDate);
+        const { rows: doc } = await client.query(
+          `INSERT INTO stock_documents (doc_type, doc_no, doc_date, status, vendor_id, vendor_invoice_no, notes, created_by, created_by_name)
+           VALUES ('inward', $1, $2, 'posted', $3, $4, $5, $6, $7) RETURNING id`,
+          [docNo, docDate, vendor, reference, `Opening stock from Excel import (${opening.length} item${opening.length === 1 ? '' : 's'})`,
+            userId, me[0]?.full_name || 'Store Manager']
+        );
+        for (const [i, r] of opening.entries()) {
+          await client.query(
+            `INSERT INTO stock_movements (document_id, line_no, item_id, qty, from_state, to_state, unit_cost, serials)
+             VALUES ($1, $2, $3, $4, NULL, 'store', $5, $6)`,
+            [doc[0].id, i + 1, r.item_id, r.qty, r.unit_cost, r.serials]
+          );
+        }
+        await postDocument(client, doc[0].id);
+        document = { id: doc[0].id, doc_no: docNo };
+      }
+      return { ...view(plan), document };
+    });
+  } catch (error) {
+    if (error.code === '23505') throw fail(409, 'Someone changed these items at the same time. Run the import again.');
+    throw error;
+  }
+}
+
 const DOC_SELECT = `
   SELECT d.id, d.doc_type, d.doc_no, d.doc_date::text AS doc_date, d.status, d.parent_id, d.vendor_id, v.name AS vendor_name,
          v.gstin AS vendor_gstin, d.vendor_invoice_no, d.vendor_invoice_date::text AS vendor_invoice_date, d.customer_id,
-         d.customer_name, d.location_id, d.site, d.po_reference, d.returnable, d.return_by::text AS return_by, d.service_request_id, d.ticket_number, d.technician_id, t.full_name AS technician_name,
+         d.customer_name, d.site, d.po_reference, d.returnable, d.return_by::text AS return_by, d.service_request_id, d.ticket_number, d.technician_id, t.full_name AS technician_name,
          d.direction, d.reason, d.notes, d.created_by, COALESCE(bo.full_name, d.created_by_name) AS created_by_name, d.decided_by,
          COALESCE(a.full_name, d.decided_by_name) AS decided_by_name, d.decided_at, d.decision_note, d.created_at, d.posted_at,
          p.doc_no AS parent_doc_no, ${PARTY_SQL} AS party,
@@ -858,8 +1198,8 @@ export async function getDocument(id, mode) {
   // Delivery challan: the address it prints.
   if (doc.doc_type === 'dc') {
     const { rows: addr } = await query(
-      `SELECT COALESCE(l.address, c.address) AS address, COALESCE(l.city, c.city) AS city, c.phone, c.contact_person
-         FROM stock_documents d LEFT JOIN customers c ON c.id = d.customer_id LEFT JOIN locations l ON l.id = d.location_id
+      `SELECT sc.address, sc.city, sc.phone, sc.contact_person, sc.gstin
+         FROM stock_documents d JOIN stock_customers sc ON sc.id = d.customer_id
         WHERE d.id = $1`,
       [id]
     );
