@@ -4,14 +4,15 @@
 // salesperson's own leads, shown with their current status + battery
 // timer) and potential leads (company name typed in, no lead record), each
 // with a comment. Isolated like MyLeadsPage: own fetches, nothing global.
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Plus, Pencil, Download, X, Search, Sparkles, Trash2, ChevronDown, ChevronUp, FileText, Star } from 'lucide-react';
 import { fetchMine } from '../../services/leadsApiService';
 import { fetchMyReports, createTodayReport, updateMyReport, fetchViewAsReports } from '../../services/salesDailyReportApiService';
 import { generateSalesDailyReportPDF, formatReportDate } from '../../utils/salesDailyReportPdf';
 import { LeadTimerBattery } from './LeadTimerBattery';
-import { STATUS_LABEL, STATUS_COLOR, reportLeadFields } from './leadPipeline';
+import { STATUS_LABEL, STATUS_COLOR, reportLeadFields, todayKey, describeRange } from './leadPipeline';
+import { DateRangeFilter } from './LeadFilterBar';
 import { SalesModal, ModalHeader, ModalBody, ModalFooter, btnPrimary, btnSecondary } from './SalesModal';
 
 // Read-only list of a report's entries — shared with the Admin tab. Status
@@ -245,21 +246,35 @@ export const SalesDailyReportPage = () => {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null); // { report? } or null
+  const [dates, setDates] = useState({ from: '', to: '' }); // report date range
+  // Today's report is looked up on its own, so the Add / Edit button stays
+  // right whatever dates the list is filtered to.
+  const [todayReport, setTodayReport] = useState(null);
+  const dated = Boolean(dates.from || dates.to);
 
   const load = useCallback(async () => {
     try {
-      const data = isViewingAsSales ? await fetchViewAsReports(currentUser.id) : await fetchMyReports();
-      setReports(Array.isArray(data) ? data : []);
+      const range = { from: dates.from || undefined, to: dates.to || undefined };
+      const fetchRange = (r) => (isViewingAsSales ? fetchViewAsReports(currentUser.id, r) : fetchMyReports(r));
+      const day = todayKey();
+      const coversToday = (!range.from || range.from <= day) && (!range.to || range.to >= day);
+      const [data, todays] = await Promise.all([
+        fetchRange(range),
+        isViewingAsSales || coversToday ? null : fetchMyReports({ from: day, to: day })
+      ]);
+      const list = Array.isArray(data) ? data : [];
+      setReports(list);
+      setTodayReport((Array.isArray(todays) ? todays : list).find((r) => r.editable) || null);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       setLoading(false);
     }
-  }, [isViewingAsSales, currentUser?.id, showToast]);
+  }, [isViewingAsSales, currentUser?.id, showToast, dates]);
 
   useEffect(() => { load(); }, [load]);
 
-  const today = useMemo(() => reports.find((r) => r.editable), [reports]);
+  const today = todayReport;
 
   return (
     <div className="sales-module space-y-5">
@@ -281,12 +296,23 @@ export const SalesDailyReportPage = () => {
         )}
       </div>
 
+      <div className="card border border-[#E4E7EC] shadow-xs px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-[#98A2B3] shrink-0">Report date</span>
+        <DateRangeFilter value={dates} onChange={setDates} label="Report date" />
+        {dated && !loading && (
+          <span className="sm:ml-auto text-xs text-[#667085] shrink-0"><strong className="text-[#172033]">{reports.length}</strong> report{reports.length === 1 ? '' : 's'}</span>
+        )}
+      </div>
+
       {loading ? (
         <div className="text-center text-sm text-[#667085] py-12">Loading…</div>
       ) : (
         <div className="card overflow-hidden border border-[#E4E7EC] shadow-xs">
           {reports.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#667085]">No reports yet{isViewingAsSales ? '.' : ' — add today’s report to get started.'}</div>
+            <div className="p-8 text-center text-sm text-[#667085]">
+              {dated ? `No reports ${dates.from && dates.from === dates.to ? 'on' : 'for'} ${describeRange(dates)}.`
+                : `No reports yet${isViewingAsSales ? '.' : ' — add today’s report to get started.'}`}
+            </div>
           ) : reports.map((r) => (
             <ReportRow key={r.id} report={r} salesName={currentUser?.name} onEdit={isViewingAsSales ? null : (report) => setModal({ report })} />
           ))}

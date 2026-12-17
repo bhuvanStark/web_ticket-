@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { fetchSalesInApi } from '../../services/salesApiService';
 import { fetchAllReports, fetchReportSubmissionStatus } from '../../services/salesDailyReportApiService';
-import { todayKey } from './leadPipeline';
+import { todayKey, quickRanges } from './leadPipeline';
 import { formatReportDate, generateSalesDailyReportsBundlePDF } from '../../utils/salesDailyReportPdf';
 import { CheckCircle2, XCircle, Download, AlertTriangle } from 'lucide-react';
 import { ReportRow } from './SalesDailyReportPage';
@@ -14,20 +14,6 @@ import { TableSkeleton } from '../common/SkeletonLoader';
 
 // The backend lists at most this many reports (salesDailyReportService.listAll).
 const LIST_LIMIT = 500;
-const DAY_MS = 24 * 60 * 60 * 1000;
-// Quick ranges on India-time date keys; weeks start Monday, like Analytics.
-const quickRanges = () => {
-  const today = todayKey();
-  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
-  const monday = new Date(Date.parse(`${today}T00:00:00Z`) - ((weekday + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
-  const yesterday = todayKey(Date.now() - DAY_MS);
-  return [
-    ['Today', today, today],
-    ['Yesterday', yesterday, yesterday],
-    ['This week', monday, today],
-    ['This month', `${today.slice(0, 8)}01`, today]
-  ];
-};
 
 export const AdminDailyReportsTab = () => {
   const { showToast } = useApp();

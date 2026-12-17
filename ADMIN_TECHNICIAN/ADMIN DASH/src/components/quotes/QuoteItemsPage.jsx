@@ -10,7 +10,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus, Search, Pencil, Trash2, Upload, Download, FileSpreadsheet, Building2, FolderOpen, Folder,
-  X, Check, Package, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2, Loader2, ListChecks, WandSparkles
+  X, Check, Package, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2, Loader2, ListChecks, WandSparkles, PackagePlus, ArrowLeft
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -22,6 +22,8 @@ import { parseItemsWorkbook, validateItemRow, downloadItemsTemplate, exportItems
 import { formatINR, HSN_REQUIRED } from './quoteShared';
 import { Modal, NewNameField, CategoryOptions, CategoryPicker, AddCategoryDialog, suggestFromMake } from './catalogShared';
 import { QuoteItemsCleanup } from './QuoteItemsCleanup';
+import { PendingItemsPanel } from '../catalog/PendingItemsPanel';
+import { fetchItemRequestCount } from '../../services/itemRequestApiService';
 
 const PAGE_SIZE = 50;
 
@@ -470,6 +472,10 @@ export const QuoteItemsPage = ({ readOnly }) => {
   const [selected, setSelected] = useState(() => new Set());
   const [modal, setModal] = useState(null);
   const [exporting, setExporting] = useState(false);
+  // New items the store asked for (the item list is shared with Stock).
+  const [pendingItems, setPendingItems] = useState(0);
+  const loadPendingCount = useCallback(() => { fetchItemRequestCount().then((r) => setPendingItems(r.pending)).catch(() => {}); }, []);
+  useEffect(() => { loadPendingCount(); }, [loadPendingCount]);
 
   const reloadMeta = useCallback(async () => {
     try {
@@ -586,6 +592,15 @@ export const QuoteItemsPage = ({ readOnly }) => {
   });
   const toggle = (id) => setSelected((s) => { const next = new Set(s); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
+  if (view === 'pending') {
+    return (
+      <div className="space-y-4">
+        <button onClick={() => { setView('catalog'); loadPendingCount(); }} className="btn btn-secondary text-xs"><ArrowLeft className="w-4 h-4" />Back to Items</button>
+        <PendingItemsPanel showToast={showToast} onChanged={() => { loadPendingCount(); reloadMeta(); }} />
+      </div>
+    );
+  }
+
   if (view === 'cleanup' && !readOnly) {
     return (
       <QuoteItemsCleanup groups={groups} categories={categories} summary={summary} reloadMeta={reloadMeta}
@@ -603,6 +618,10 @@ export const QuoteItemsPage = ({ readOnly }) => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => setView('pending')} className={`btn text-xs ${pendingItems ? 'btn-primary !bg-[#B54708] hover:!bg-[#93370D] !border-[#B54708]' : 'btn-secondary'}`}>
+            <PackagePlus className="w-4 h-4" />From Stock
+            {pendingItems > 0 && <span className="text-[10px] font-bold tabular-nums text-[#B54708] bg-white rounded-full px-1.5">{pendingItems}</span>}
+          </button>
           {!readOnly && (
             <button onClick={() => setView('cleanup')} className="btn btn-secondary text-xs">
               <ListChecks className="w-4 h-4" />Clean-up

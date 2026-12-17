@@ -3,12 +3,10 @@ import { supabase } from '../config/supabaseClient.js';
 import { requireAuth, requireAdmin, requirePermission, hashPassword } from '../middleware/auth.js';
 import { validateUUID } from '../middleware/validation.js';
 import { mountStaffRemovalRoutes } from './staffRemoval.js';
+import { DEFAULT_TECHNICIAN_PASSWORD, findStaffByEmail, removedEmployeeConflict } from '../services/staffRemovalService.js';
 
 const router = express.Router();
 
-// Technicians onboarded through the dashboard get this password until they
-// change it; it is hashed like any other, never stored in plain text.
-const DEFAULT_TECHNICIAN_PASSWORD = '123456';
 router.use(requireAuth);
 
 // Reads stay open to any signed-in user (dispatch pickers need the list);
@@ -55,17 +53,14 @@ router.post('/', ...adminOnly, async (req, res) => {
       return res.status(400).json({ success: false, error: 'full_name and email are required' });
     }
 
-    // Check if email already exists
-    const { data: existing } = await supabase
-      .from('technicians')
-      .select('id, removed_at')
-      .eq('email', email)
-      .maybeSingle();
-
+    // Case-insensitive, like the lower(email) unique index. A removed
+    // employee keeps their row and email, so the same email in the same
+    // role is offered as a rehire (409 REMOVED_EMPLOYEE, migration 062).
+    const existing = await findStaffByEmail('technician', email);
     if (existing) {
-      // Staff removal: a removed employee keeps their row (and email).
-      const error = existing.removed_at ? "This email belongs to a removed employee and can't be reused yet." : 'Technician with this email already exists';
-      return res.status(400).json({ success: false, error });
+      const removed = removedEmployeeConflict(existing);
+      if (removed) return res.status(409).json(removed);
+      return res.status(400).json({ success: false, error: 'Technician with this email already exists' });
     }
 
     // Always store a real bcrypt hash — an empty or plaintext value here makes

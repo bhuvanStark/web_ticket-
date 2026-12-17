@@ -5,7 +5,7 @@
 // edited. Isolated module: reads leads/sales but never writes to them, and
 // nothing outside the Sales module imports it.
 import { query, withTransaction } from '../config/database.js';
-import { indiaDateKey, isValidDateKey } from '../utils/indiaTime.js';
+import { indiaDateKey, isValidDateKey, parseDateRange } from '../utils/indiaTime.js';
 
 export const MAX_REPORT_ITEMS = 50;
 export const MAX_COMMENT_LENGTH = 2000;
@@ -153,7 +153,19 @@ async function loadReports(where, params, limit = 200) {
   return reports.map((r) => ({ ...r, editable: r.report_date === today, items: byReport.get(r.id) }));
 }
 
-export const listForSales = (salesId) => loadReports('r.sales_id = $1', [salesId], 400);
+// A salesperson's own reports (also the Super Admin's view-as). Optional
+// from / to (YYYY-MM-DD, inclusive) on the report date.
+export function listForSales(salesId, { from, to } = {}) {
+  const range = parseDateRange(from, to);
+  const clauses = ['r.sales_id = $1'];
+  const params = [salesId];
+  for (const [value, op] of [[range.from, '>='], [range.to, '<=']]) {
+    if (!value) continue;
+    params.push(value);
+    clauses.push(`r.report_date ${op} $${params.length}::date`);
+  }
+  return loadReports(clauses.join(' AND '), params, 400);
+}
 
 // Admin list. Optional filters: salesId (uuid), from/to (YYYY-MM-DD, inclusive).
 export function listAll({ salesId, from, to } = {}) {

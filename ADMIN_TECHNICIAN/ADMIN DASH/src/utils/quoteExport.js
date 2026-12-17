@@ -1044,17 +1044,20 @@ export async function exportQuoteXlsx(data, { internal = false } = {}) {
   await downloadWorkbook(workbook, `${fileBase(data.quote, data.version, { internal })}.xlsx`);
 }
 
-// Accounting copy (trial): goods only — Sl, Category, Model name / make and
-// Qty, grouped by room. No prices; service lines are left out.
-export async function exportQuoteAccountingXlsx(data) {
+// BOQ (bill of quantities): goods only — Sl, Category, Description, Model
+// name / make and Qty, grouped by room. No prices; service lines are left
+// out. Description is the catalog item's description, saved on every line.
+export async function exportQuoteBoqXlsx(data) {
   const ExcelJS = (await import('exceljs')).default;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = COMPANY;
-  const sheet = workbook.addWorksheet('Accounting', { views: [{ showGridLines: false }] });
-  const headers = ['Sl', 'Category', 'Model Name / Make', 'Qty'];
-  sheet.columns = [6, 44, 44, 10].map((width) => ({ width }));
+  const sheet = workbook.addWorksheet('BOQ', { views: [{ showGridLines: false }] });
+  const headers = ['Sl', 'Category', 'Description', 'Model Name / Make', 'Qty'];
+  // Sl + Category keep the company address readable in the header block.
+  sheet.columns = [6, 44, 44, 36, 10].map((width) => ({ width }));
   const last = headers.length;
-  let r = writeHeader(workbook, sheet, data, { labelCol: 3, valueEnd: last, title: 'Accounting' }).nextRow;
+  const qtyCol = last - 1;
+  let r = writeHeader(workbook, sheet, data, { labelCol: 3, valueEnd: last, title: 'BOQ' }).nextRow;
   headerCells(sheet, r, headers);
   sheet.views = [{ showGridLines: false, state: 'frozen', ySplit: r }];
 
@@ -1068,17 +1071,17 @@ export async function exportQuoteAccountingXlsx(data) {
     goods.forEach((line, li) => {
       r += 1;
       const row = sheet.getRow(r);
-      [li + 1, line.category_name || '', line.description || '', line.qty].forEach((value, ci) => {
+      [li + 1, line.category_name || '', line.model_name || '', line.description || '', line.qty].forEach((value, ci) => {
         const cell = row.getCell(ci + 1);
         cell.value = value;
         cell.border = BOX;
-        cell.alignment = { vertical: 'top', wrapText: ci === 1 || ci === 2, horizontal: ci === 0 || ci === 3 ? 'center' : undefined };
+        cell.alignment = { vertical: 'top', wrapText: ci > 0 && ci < qtyCol, horizontal: ci === 0 || ci === qtyCol ? 'center' : undefined };
       });
     });
   });
   normalizeFonts(sheet);
   sheet.pageSetup = { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 };
-  await downloadWorkbook(workbook, `${fileBase(data.quote, data.version)}_ACCOUNTING.xlsx`);
+  await downloadWorkbook(workbook, `${fileBase(data.quote, data.version)}_BOQ.xlsx`);
 }
 
 async function downloadWorkbook(workbook, filename) {

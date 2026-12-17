@@ -5,6 +5,7 @@
 // projectApiService.js. Does not import from or modify anything
 // ticket/project/technician-related.
 import { authFetch, readApiData, authHeaders, API_BASE_URL } from './adminApiService';
+import { createError } from './staffRemovalApiService';
 
 // includeInactive: also deactivated employees (for showing names on the
 // leads they still own) — never use that list to assign work.
@@ -21,7 +22,7 @@ export async function createSalesInApi(payload) {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(body?.error || 'Failed to create Sales employee');
+    throw createError(body, 'Failed to create Sales employee');
   }
   return readApiData(res, 'create Sales employee');
 }

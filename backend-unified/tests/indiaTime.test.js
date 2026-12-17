@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { indiaDateKey, isValidDateKey } from '../utils/indiaTime.js';
+import { indiaDateKey, isValidDateKey, parseDateRange } from '../utils/indiaTime.js';
+
+test('parseDateRange: either end optional, blanks become null, bad or reversed ranges are a 400', () => {
+  assert.deepEqual(parseDateRange(), { from: null, to: null });
+  assert.deepEqual(parseDateRange('', ''), { from: null, to: null });
+  assert.deepEqual(parseDateRange('2026-12-01', undefined), { from: '2026-12-01', to: null });
+  assert.deepEqual(parseDateRange('2026-12-16', '2026-12-16'), { from: '2026-12-16', to: '2026-12-16' });
+  const bad = (fn, re) => assert.throws(fn, (err) => err.status === 400 && re.test(err.message));
+  bad(() => parseDateRange('2026-02-30'), /YYYY-MM-DD/);
+  bad(() => parseDateRange(undefined, '16/12/2026'), /YYYY-MM-DD/);
+  bad(() => parseDateRange('2026-12-16', '2026-12-01'), /on or before/);
+});
 
 test('indiaDateKey rolls the calendar day forward across the IST offset, ahead of UTC midnight', () => {
   // 2026-01-01 19:00 UTC = 2026-01-02 00:30 IST — already the next India day.

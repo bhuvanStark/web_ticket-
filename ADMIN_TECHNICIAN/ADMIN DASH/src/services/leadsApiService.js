@@ -152,15 +152,18 @@ export async function fetchViewAsSummary(salesId) {
   return readApiData(res, 'fetch lead summary');
 }
 
-const mineQuery = ({ scope = 'active', status, q, limit = 15, offset = 0 } = {}) => {
+const mineQuery = ({ scope = 'active', status, q, from, to, limit = 15, offset = 0 } = {}) => {
   const params = new URLSearchParams({ scope, limit: String(limit), offset: String(offset) });
   if (status) params.set('status', status);
   if (q) params.set('q', q);
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
   return params.toString();
 };
 
 // One page of a salesperson's leads: { rows, total }. scope: 'active' |
-// 'closed' | 'due' | 'all'; `status` narrows to one stage; `q` searches.
+// 'closed' | 'due' | 'all'; `status` narrows to one stage; `q` searches;
+// `from` / `to` (YYYY-MM-DD) narrow to the dates the leads were added.
 export async function fetchViewAsMine(salesId, options) {
   const res = await authFetch(`${API_BASE_URL}/sales-leads/view-as/${salesId}/mine?${mineQuery(options)}`, { headers: authHeaders() });
   return readPage(res, 'Failed to fetch leads');

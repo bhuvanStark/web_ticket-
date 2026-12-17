@@ -69,10 +69,12 @@ function sendError(res, error) {
 const confirmed = (req) => req.body?.confirm_duplicate === true;
 
 // Query options shared by the Sales "mine" list and its Super Admin view-as twin.
-const mineOptions = ({ scope, status, q, limit, offset }) => ({
+const mineOptions = ({ scope, status, q, from, to, limit, offset }) => ({
   scope: scope || 'active',
   status: status || undefined,
   q: q || undefined,
+  from: from || undefined,
+  to: to || undefined,
   limit: limit ? Number(limit) : 50,
   offset: offset ? Number(offset) : 0
 });

@@ -1,15 +1,18 @@
 // Stock Register workspace. Store Managers (Back-Office tag) run it; the
 // Super Admin views everything and approves faulty / write-off / count
-// corrections; technicians are sent to their own My Parts page.
+// corrections; technicians are sent to their own My Parts page. Items come
+// from the list shared with Quotations; new ones wait on the Pending items
+// tab, with any Inward held for them.
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, PackagePlus, Truck, Wrench, ChevronDown, AlertTriangle, RotateCcw, Trash2, Scale, Eye, Boxes, Clock, ShieldCheck, IndianRupee, PackageX } from 'lucide-react';
+import { PendingItemsPanel } from '../catalog/PendingItemsPanel';
 import { useApp } from '../../context/AppContext';
 import { EmptyState } from '../common/EmptyState';
 import { fetchStockSummary } from '../../services/stockApiService';
 import { useStockAccess, formatINR, formatQty } from './stockShared';
 import { StockBalances, ArchivedItems } from './StockBalances';
 import { StockDocumentDialog } from './StockDocumentDialog';
-import { OutTab, HistoryTab, ApprovalsTab, ReportTab, DocumentView } from './StockLists';
+import { OutTab, HistoryTab, ApprovalsTab, ReportTab, DocumentView, OnHoldList } from './StockLists';
 import { TechPartsPage } from './TechPartsPage';
 
 const REFRESH_MS = 60000;
@@ -40,6 +43,7 @@ export const StockWorkspace = () => {
   const [summary, setSummary] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [dialog, setDialog] = useState(null);
+  const [editDoc, setEditDoc] = useState(null);
   const [openDoc, setOpenDoc] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
@@ -69,9 +73,11 @@ export const StockWorkspace = () => {
 
   const changed = () => setRefreshKey((k) => k + 1);
   const pending = summary?.pending_approvals || 0;
+  const waitingItems = (summary?.pending_items || 0) + (summary?.on_hold || 0);
   const TABS = [
-    ['balances', 'Stock'], ['out', 'Out with techs & demos'], ['challans', 'Delivery Challans'],
-    ['history', 'History'], ['approvals', pending ? `Approvals · ${pending}` : 'Approvals'], ['report', 'Report'],
+    ['balances', 'Stock'], ['out', 'Out with techs & demos'], ['challans', 'Outward'],
+    ['history', 'History'], ['approvals', pending ? `Approvals · ${pending}` : 'Approvals'],
+    ['pending-items', summary?.pending_items ? `Pending items · ${summary.pending_items}` : 'Pending items'], ['report', 'Report'],
     ['archived', summary?.archived ? `Archived · ${summary.archived}` : 'Archived']
   ];
 
@@ -80,12 +86,12 @@ export const StockWorkspace = () => {
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-[#172033] tracking-tight flex items-center gap-2"><Boxes className="w-6 h-6 text-[#004898]" />Stock</h1>
-          <p className="text-sm text-[#667085]">Goods in from vendors, out to clients and technicians, and everything in between.</p>
+          <p className="text-sm text-[#667085]">Inward from vendors, outward to clients and technicians, and everything in between.</p>
         </div>
         {canWrite ? (
           <div className="flex flex-wrap gap-2">
-            <button onClick={() => setDialog('inward')} className="btn btn-primary text-xs"><PackagePlus className="w-4 h-4" />Goods In</button>
-            <button onClick={() => setDialog('dc')} className="btn btn-secondary text-xs"><Truck className="w-4 h-4" />Delivery Challan</button>
+            <button onClick={() => setDialog('inward')} className="btn btn-primary text-xs"><PackagePlus className="w-4 h-4" />Inward</button>
+            <button onClick={() => setDialog('dc')} className="btn btn-secondary text-xs"><Truck className="w-4 h-4" />Outward</button>
             <button onClick={() => setDialog('issue')} className="btn btn-secondary text-xs"><Wrench className="w-4 h-4" />Issue to Ticket</button>
             <div className="relative" ref={moreRef}>
               <button onClick={() => setMoreOpen((o) => !o)} className="btn btn-secondary text-xs">More<ChevronDown className="w-4 h-4" /></button>
@@ -107,17 +113,21 @@ export const StockWorkspace = () => {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <Kpi icon={Boxes} label="Items" value={formatQty(summary?.items)} sub="in the catalog" onClick={() => setTab('balances')} />
+        <Kpi icon={Boxes} label="Items" value={formatQty(summary?.items)}
+          sub={summary?.units_no_serial ? `${formatQty(summary.units_no_serial)} unit${summary.units_no_serial === 1 ? '' : 's'} need a serial no` : 'in stock'}
+          tone="text-[#172033]" onClick={() => setTab('balances')} />
         <Kpi icon={PackageX} label="Low / out of stock" value={`${formatQty(summary?.low)} / ${formatQty(summary?.out_of_stock)}`} tone={summary?.low || summary?.out_of_stock ? 'text-[#B54708]' : 'text-[#172033]'} onClick={() => setTab('balances')} />
         <Kpi icon={Clock} label="Units out" value={formatQty(summary?.units_out)} sub="with technicians & on demo" tone="text-[#5925DC]" onClick={() => setTab('out')} />
-        <Kpi icon={ShieldCheck} label="Waiting approval" value={formatQty(pending)} tone={pending ? 'text-[#B54708]' : 'text-[#172033]'} onClick={() => setTab('approvals')} />
+        <Kpi icon={ShieldCheck} label="Waiting approval" value={formatQty(pending + waitingItems)}
+          sub={[pending && `${pending} stock`, summary?.pending_items && `${summary.pending_items} new item${summary.pending_items === 1 ? '' : 's'}`, summary?.on_hold && `${summary.on_hold} on hold`].filter(Boolean).join(' · ') || null}
+          tone={pending + waitingItems ? 'text-[#B54708]' : 'text-[#172033]'} onClick={() => setTab(pending ? 'approvals' : waitingItems ? 'pending-items' : 'approvals')} />
         <Kpi icon={IndianRupee} label="Store value" value={formatINR(summary?.value)} sub="at average purchase cost" />
       </div>
 
       <div className="flex gap-1 bg-white border border-[#E4E7EC] rounded-xl p-1 shadow-xs overflow-x-auto">
         {TABS.map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${tab === id ? 'bg-[#004898] text-white' : id === 'approvals' && pending ? 'text-[#B54708] hover:bg-[#FFFAEB]' : 'text-[#667085] hover:text-[#172033]'}`}>
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${tab === id ? 'bg-[#004898] text-white' : (id === 'approvals' && pending) || (id === 'pending-items' && waitingItems) ? 'text-[#B54708] hover:bg-[#FFFAEB]' : 'text-[#667085] hover:text-[#172033]'}`}>
             {label}
           </button>
         ))}
@@ -125,15 +135,23 @@ export const StockWorkspace = () => {
 
       {tab === 'balances' && <StockBalances canWrite={canWrite} office={office} refreshKey={refreshKey} onChanged={changed} onOpenDocument={setOpenDoc} showToast={showToast} />}
       {tab === 'out' && <OutTab canWrite={canWrite} refreshKey={refreshKey} onChanged={changed} showToast={showToast} />}
-      {tab === 'challans' && <HistoryTab fixedType="dc" title="Delivery Challans" emptyText="No delivery challans yet." refreshKey={refreshKey} onOpen={setOpenDoc} showToast={showToast} />}
+      {tab === 'challans' && <HistoryTab fixedType="dc" title="Outward" emptyText="No outward entries yet." refreshKey={refreshKey} onOpen={setOpenDoc} showToast={showToast} />}
       {tab === 'history' && <HistoryTab refreshKey={refreshKey} onOpen={setOpenDoc} showToast={showToast} />}
       {tab === 'approvals' && <ApprovalsTab mode={access.mode} userId={currentUser?.id} refreshKey={refreshKey} onChanged={changed} onOpen={setOpenDoc} showToast={showToast} />}
+      {tab === 'pending-items' && (
+        <PendingItemsPanel refreshKey={refreshKey} onChanged={changed} showToast={showToast}>
+          <OnHoldList canWrite={canWrite} refreshKey={refreshKey} onOpen={setOpenDoc} onEdit={setEditDoc} showToast={showToast} />
+        </PendingItemsPanel>
+      )}
       {tab === 'report' && <ReportTab office={office} refreshKey={refreshKey} showToast={showToast} />}
       {tab === 'archived' && <ArchivedItems canWrite={canWrite} office={office} refreshKey={refreshKey} onChanged={changed} onOpenDocument={setOpenDoc} showToast={showToast} />}
 
       {dialog && <StockDocumentDialog type={dialog} onClose={() => setDialog(null)} showToast={showToast}
-        onSaved={(doc) => { setDialog(null); changed(); if (doc.status === 'pending') setTab('approvals'); }} />}
-      {openDoc && <DocumentView id={openDoc} office={office} onClose={() => setOpenDoc(null)} />}
+        onSaved={(doc) => { setDialog(null); changed(); if (doc.status === 'pending') setTab('approvals'); if (doc.status === 'hold') setTab('pending-items'); }} />}
+      {editDoc && <StockDocumentDialog type="inward" editDoc={editDoc} onClose={() => setEditDoc(null)} showToast={showToast}
+        onSaved={() => { setEditDoc(null); changed(); }} />}
+      {openDoc && <DocumentView id={openDoc} office={office} canWrite={canWrite} onClose={() => setOpenDoc(null)} onChanged={changed}
+        onEdit={(doc) => { setOpenDoc(null); setEditDoc(doc); }} showToast={showToast} />}
     </div>
   );
 };

@@ -40,23 +40,17 @@ router.get('/items', anyone, handle((req) => stock.listItems(req.query, mode(req
 router.get('/summary', anyone, handle((req) => stock.stockSummary(mode(req))));
 router.get('/my-parts', allowStock('tech'), handle((req) => stock.myParts(me(req))));
 
-// Catalog
+// Items: the store's side of the item list shared with Quotations. New
+// items are asked for through /api/item-requests; the item itself (brand,
+// model no, description) is edited in Quotations.
 router.get('/brands', office, handle(() => stock.listBrands()));
-router.post('/brands', write, handle((req) => stock.createBrand(req.body || {}, me(req)), 201));
-router.patch('/brands/:id', write, handle((req) => stock.renameBrand(req.params.id, req.body || {})));
-router.delete('/brands/:id', write, handle((req) => stock.deleteBrand(req.params.id)));
-router.put('/brands/:id/categories/:categoryId', write, handle((req) => stock.linkCategory(req.params.id, req.params.categoryId)));
-router.delete('/brands/:id/categories/:categoryId', write, handle((req) => stock.unlinkCategory(req.params.id, req.params.categoryId)));
-router.get('/categories', office, handle(() => stock.listCategories()));
-router.post('/categories', write, handle((req) => stock.createCategory(req.body || {}, me(req)), 201));
-router.patch('/categories/:id', write, handle((req) => stock.renameCategory(req.params.id, req.body || {})));
-router.delete('/categories/:id', write, handle((req) => stock.deleteCategory(req.params.id)));
 router.get('/items/:id', office, handle((req) => stock.getItemDetail(req.params.id, mode(req))));
-router.post('/items', write, handle((req) => stock.createItem(req.body || {}, me(req)), 201));
-// Excel import (dry_run: true previews it)
-router.post('/items/import', write, handle((req) => stock.importStockItems(req.body || {}, me(req))));
-router.patch('/items/:id', write, handle((req) => stock.updateItem(req.params.id, req.body || {}, me(req))));
-// No stock history: deleted. With history: archived ({ archive: true } confirms).
+// Serial tracking and the low-stock level
+router.patch('/items/:id', write, handle((req) => stock.updateStockSettings(req.params.id, req.body || {}, me(req))));
+// Serial numbers for units in the store that came in without one; typo fixes
+router.post('/items/:id/serials', write, handle((req) => stock.addSerials(req.params.id, req.body || {})));
+router.patch('/items/:id/serials', write, handle((req) => stock.renameSerial(req.params.id, req.body || {}, me(req))));
+// No stock history: off the Stock list. With history: archived ({ archive: true } confirms).
 router.delete('/items/:id', write, handle((req) => stock.deleteItem(req.params.id, req.body || {}, me(req))));
 router.post('/items/:id/restore', write, handle((req) => stock.restoreItem(req.params.id, me(req))));
 
@@ -69,10 +63,12 @@ router.patch('/customers/:id', write, handle((req) => stock.updateCustomer(req.p
 router.get('/tickets', write, handle((req) => stock.listTickets(req.query)));
 router.get('/technicians', office, handle(() => stock.listTechnicians()));
 
-// Documents (goods in, DC, issue, return, used, faulty, repaired, write-off, correction)
+// Documents (inward, outward / DC, issue, return, used, faulty, repaired, write-off, correction)
 router.get('/documents', office, handle((req) => stock.listDocuments(req.query)));
 router.get('/documents/:id', office, handle((req) => stock.getDocument(req.params.id, mode(req))));
 router.post('/documents', write, handle((req) => stock.createDocument(req.body || {}, me(req)), 201));
+// An Inward on hold (a new item on it waits for approval) can still be changed.
+router.put('/documents/:id', write, handle((req) => stock.updateHeldInward(req.params.id, req.body || {}, me(req))));
 router.post('/documents/:id/decision', approve, handle((req) => stock.decideDocument(req.params.id, req.body || {}, me(req))));
 router.post('/documents/:id/withdraw', write, handle((req) => stock.withdrawDocument(req.params.id, me(req))));
 

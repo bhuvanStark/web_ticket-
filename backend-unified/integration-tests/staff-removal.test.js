@@ -206,10 +206,12 @@ test('a removed technician is locked out everywhere', async () => {
   assert.equal((await call('POST', '/password-reset/technician/request-otp', null, { email })).status, 404);
   assert.equal((await call('POST', '/password-reset/technician/verify-otp', null, { email, otp: '1234' })).status, 400);
 
-  // Re-creating the same email is refused with a clear reason.
+  // Re-creating the same email creates nothing; it offers a rehire
+  // instead (staff-rehire.test.js covers the rehire itself).
   const recreate = await call('POST', '/technicians', tokens.admin, { full_name: 'Again', email });
-  assert.equal(recreate.status, 400);
-  assert.match(recreate.json.error, /removed employee/);
+  assert.equal(recreate.status, 409);
+  assert.equal(recreate.json.code, 'REMOVED_EMPLOYEE');
+  assert.equal(recreate.json.data.id, ids.tech);
 });
 
 test('a resubmitted report by a different technician replaces the technician drawing', async () => {

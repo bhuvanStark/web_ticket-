@@ -28,12 +28,12 @@ import { LeadTimerBattery } from './LeadTimerBattery';
 import { PipelineSummaryBar } from './PipelineSummaryBar';
 import { LeadPagination } from './LeadPagination';
 import { LeadRowMenu } from './LeadRowMenu';
-import { SearchField, ToggleChip, FilterDivider, ListPanel } from './LeadFilterBar';
+import { SearchField, ToggleChip, FilterDivider, ListPanel, DateRangeFilter } from './LeadFilterBar';
 import { SalesModal, ModalHeader, ModalBody, ModalFooter, btnPrimary, btnSecondary, btnDanger } from './SalesModal';
 import {
   emptyCreateStage, createStageProblem, createStagePayload,
   STATUS_LABEL, STATUS_COLOR, CLOSED_STATUSES, PROPOSAL_STAGES, LEADS_PAGE_SIZE,
-  REF_ID_TEMPLATE, isRefIdTemplate, money, stageTimer, followUpInfo, pageCount, isWonPending, lostReasonLabel
+  REF_ID_TEMPLATE, isRefIdTemplate, money, stageTimer, followUpInfo, pageCount, isWonPending, lostReasonLabel, describeRange
 } from './leadPipeline';
 
 // Add (lead = undefined) or edit one of the Sales employee's own open leads.
@@ -279,6 +279,7 @@ export const MyLeadsPage = () => {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState(''); // debounced search sent to the server
   const [stageFilter, setStageFilter] = useState(null); // an active status, 'closed', 'due', or null
+  const [dates, setDates] = useState({ from: '', to: '' }); // the date leads were added (India time)
   const [page, setPage] = useState(1);
   const [releaseTarget, setReleaseTarget] = useState(null);
   const [detailLead, setDetailLead] = useState(null);
@@ -295,8 +296,8 @@ export const MyLeadsPage = () => {
     return () => clearTimeout(t);
   }, [search]);
 
-  // Back to page 1 (and a clean list) whenever the filter or search changes.
-  useEffect(() => { setPage(1); setList(null); }, [stageFilter, query]);
+  // Back to page 1 (and a clean list) whenever the filter, search or dates change.
+  useEffect(() => { setPage(1); setList(null); }, [stageFilter, query, dates]);
 
   const load = useCallback(async () => {
     // Only the newest request may update the list, so a slow response for
@@ -307,7 +308,10 @@ export const MyLeadsPage = () => {
     (isViewingAsSales ? fetchViewAsSummary(currentUser.id) : fetchMySummary())
       .then((data) => { if (seq === requestSeq.current) setSummary(data); })
       .catch((err) => console.warn('Lead summary unavailable:', err));
-    const options = { scope, status: stageStatus, q: query || undefined, limit: LEADS_PAGE_SIZE, offset: (page - 1) * LEADS_PAGE_SIZE };
+    const options = {
+      scope, status: stageStatus, q: query || undefined, from: dates.from || undefined, to: dates.to || undefined,
+      limit: LEADS_PAGE_SIZE, offset: (page - 1) * LEADS_PAGE_SIZE
+    };
     try {
       // Super Admin "View as": same data via the read-only view-as route.
       const data = isViewingAsSales ? await fetchViewAsMine(currentUser.id, options) : await fetchMine(options);
@@ -322,7 +326,7 @@ export const MyLeadsPage = () => {
         setList((prev) => prev || { rows: [], total: 0 });
       }
     }
-  }, [showToast, isViewingAsSales, currentUser?.id, scope, stageStatus, query, page]);
+  }, [showToast, isViewingAsSales, currentUser?.id, scope, stageStatus, query, dates, page]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -338,6 +342,7 @@ export const MyLeadsPage = () => {
   const dueToday = summary?.dueToday || 0;
   const rows = list?.rows || [];
   const total = list?.total || 0;
+  const dated = Boolean(dates.from || dates.to);
 
   return (
     <div className="sales-module space-y-5">
@@ -401,14 +406,18 @@ export const MyLeadsPage = () => {
           </div>
           <div className="md:ml-auto flex items-center justify-between gap-3 text-xs">
             <span className="text-[#667085]">
-              {list && <><strong className="text-[#172033]">{total}</strong> {stageFilter ? 'matching' : 'open'} lead{total === 1 ? '' : 's'}</>}
+              {list && <><strong className="text-[#172033]">{total}</strong> {stageFilter || dated ? 'matching' : 'open'} lead{total === 1 ? '' : 's'}</>}
             </span>
-            {(stageFilter || search) && (
-              <button onClick={() => { setStageFilter(null); setSearch(''); }} className="inline-flex items-center gap-1 font-bold text-[#004898] hover:underline">
+            {(stageFilter || search || dated) && (
+              <button onClick={() => { setStageFilter(null); setSearch(''); setDates({ from: '', to: '' }); }} className="inline-flex items-center gap-1 font-bold text-[#004898] hover:underline">
                 <X className="w-3.5 h-3.5" /> Show open leads
               </button>
             )}
           </div>
+        </div>
+        <div className="px-3 sm:px-4 py-2.5 bg-[#FCFCFD] border-b border-[#E4E7EC] flex flex-col sm:flex-row sm:items-center gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#98A2B3] shrink-0">Added on</span>
+          <DateRangeFilter value={dates} onChange={setDates} label="Added" />
         </div>
 
       {!list ? (
@@ -418,6 +427,7 @@ export const MyLeadsPage = () => {
           {rows.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#667085]">
               {query ? 'No leads match your search.'
+                : dated ? `No matching leads were added ${dates.from && dates.from === dates.to ? 'on ' : ''}${describeRange(dates)}.`
                 : stageFilter === 'due' ? 'No follow-ups due today.'
                 : stageFilter === 'closed' ? 'No Won, Lost or Dead leads yet.'
                 : !stageFilter ? 'No open leads — Admin will assign leads to you, or add your own.'

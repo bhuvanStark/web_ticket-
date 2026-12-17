@@ -51,6 +51,7 @@ import {
   checkOutInApi
 } from '../services/attendanceApiService';
 import { disableTechnicianPushOnLogout } from '../utils/webPush';
+import { rehireStaffInApi } from '../services/staffRemovalApiService';
 
 // Admin page id -> the admin_permissions module that guards it on the
 // backend (routes/adminRoutes.js ADMIN_MODULES). Pages not listed need no
@@ -754,30 +755,48 @@ export const AppProvider = ({ children }) => {
   // Onboard a new technician — used by NewTechnicianModal in 'create' mode.
   // A brand-new technician has no jobs yet, so the roster row is seeded with
   // 0/0 rather than left blank until the next full reload.
+  const addToRoster = (d) => {
+    const entry = {
+      id: d.id,
+      name: d.full_name,
+      role: d.role_title,
+      specialization: d.specialization,
+      email: d.email,
+      phone: d.phone,
+      location: d.location,
+      status: 'Available',
+      activeJobsCount: 0,
+      completedJobsCount: 0
+    };
+    setTechnicians((prev) => [entry, ...(prev || []).filter((t) => t.id !== d.id)]);
+  };
+
+  // Returns true when created, false on an error (already toasted), or
+  // { rehire } when the email belongs to a removed technician — the modal
+  // then asks whether to rehire them.
   const createTechnician = async (payload) => {
     try {
       const response = await createTechnicianInApi(payload);
-      const d = response?.data;
-      if (d) {
-        const created = {
-          id: d.id,
-          name: d.full_name,
-          role: d.role_title,
-          specialization: d.specialization,
-          email: d.email,
-          phone: d.phone,
-          location: d.location,
-          status: 'Available',
-          activeJobsCount: 0,
-          completedJobsCount: 0
-        };
-        setTechnicians((prev) => [created, ...(prev || [])]);
-      }
+      if (response?.data) addToRoster(response.data);
       showToast(`Onboarded technician "${payload.full_name}".`, 'success');
       return true;
     } catch (error) {
+      if (error?.removed) return { rehire: error.removed };
       showToast(error?.message || 'Failed to create technician', 'error');
       return false;
+    }
+  };
+
+  // Switch a removed technician's old account back on with the form's
+  // details. Their job counts fill in on the next roster load.
+  const rehireTechnician = async (technicianId, payload) => {
+    try {
+      const d = await rehireStaffInApi('technician', technicianId, payload);
+      if (d) addToRoster(d);
+      return d;
+    } catch (error) {
+      showToast(error?.message || 'Failed to rehire technician', 'error');
+      return null;
     }
   };
 
@@ -1777,6 +1796,7 @@ export const AppProvider = ({ children }) => {
         isViewingAsSales,
         dropTechnicianFromRoster,
         createTechnician,
+        rehireTechnician,
         updateTechnician,
         deleteCustomer,
         verifyTechnicianPassword,

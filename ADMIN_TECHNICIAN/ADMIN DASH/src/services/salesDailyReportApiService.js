@@ -15,8 +15,17 @@ async function handle(res, fallbackMessage) {
 
 // ---- Sales employee ----
 
-export async function fetchMyReports() {
-  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/mine`, { headers: authHeaders() });
+// Optional date range on the report date: { from, to } (YYYY-MM-DD).
+const rangeQuery = ({ from, to } = {}) => {
+  const params = new URLSearchParams();
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  const q = params.toString();
+  return q ? `?${q}` : '';
+};
+
+export async function fetchMyReports(range) {
+  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/mine${rangeQuery(range)}`, { headers: authHeaders() });
   return readApiData(res, 'fetch daily reports');
 }
 
@@ -37,8 +46,8 @@ export async function updateMyReport(id, items) {
 
 // ---- Super Admin "View as" (read-only) ----
 
-export async function fetchViewAsReports(salesId) {
-  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/view-as/${salesId}`, { headers: authHeaders() });
+export async function fetchViewAsReports(salesId, range) {
+  const res = await authFetch(`${API_BASE_URL}/sales-daily-reports/view-as/${salesId}${rangeQuery(range)}`, { headers: authHeaders() });
   return readApiData(res, 'fetch daily reports');
 }
 

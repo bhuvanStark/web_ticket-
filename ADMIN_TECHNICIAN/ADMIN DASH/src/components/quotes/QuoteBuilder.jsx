@@ -17,7 +17,7 @@ import {
 } from '../../services/quoteApiService';
 import { computeVersion, hasOverride, round2, ROUNDING_STEPS } from './quoteEngine';
 import { formatINR, formatNum, formatDate, formatDateTime, QUOTE_STATUS, smToMarginPct, marginTone, todayKey, HSN_REQUIRED } from './quoteShared';
-import { exportQuotePdf, exportQuoteXlsx, exportQuoteAccountingXlsx } from '../../utils/quoteExport';
+import { exportQuotePdf, exportQuoteXlsx, exportQuoteBoqXlsx } from '../../utils/quoteExport';
 import { AddScopeDialog, ScopeTitleDialog, MoveScopeDialog, ScopeChip } from './quoteScopes';
 import { ItemFormModal } from './QuoteItemsPage';
 
@@ -1034,14 +1034,14 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
 
   // ---- exports ----
   // Exporting never changes the quotation; only "New version" locks one.
-  const doExport = async (format, internal, accounting = false) => {
+  const doExport = async (format, internal, boq = false) => {
     if (missingHsn && !window.confirm(`${missingHsn} line(s) have no HSN/SAC code, so that column will be blank. Export anyway?`)) return;
     if (dirty && !window.confirm('This version has unsaved changes. Export what is on screen anyway?')) return;
     try {
-      recordQuoteExport(quoteId, versionMeta.id, format, internal, accounting).catch(() => {});
+      recordQuoteExport(quoteId, versionMeta.id, format, internal, boq).catch(() => {});
       const version = { ...versionMeta, ...doc };
       const data = { quote: asIssued(quote, version), version, computed };
-      if (accounting) await exportQuoteAccountingXlsx(data);
+      if (boq) await exportQuoteBoqXlsx(data);
       else if (format === 'pdf') exportQuotePdf(data, { internal });
       else await exportQuoteXlsx(data, { internal });
     } catch (err) {
@@ -1231,8 +1231,8 @@ export const QuoteBuilder = ({ quoteId, readOnly: viewerOnly, onBack, onOpenQuot
             <MenuItem icon={FileDown} onClick={() => doExport('pdf', true)}>Internal PDF</MenuItem>
             <MenuItem icon={FileSpreadsheet} onClick={() => doExport('xlsx', true)}>Internal Excel</MenuItem>
             <div className="my-1.5 border-t border-[#F2F4F7]" />
-            <p className="px-3.5 pt-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#98A2B3]">Accounting · category & model only</p>
-            <MenuItem icon={FileSpreadsheet} onClick={() => doExport('xlsx', false, true)}>Accounting Excel</MenuItem>
+            <p className="px-3.5 pt-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#98A2B3]">BOQ · no prices</p>
+            <MenuItem icon={FileSpreadsheet} onClick={() => doExport('xlsx', false, true)}>BOQ Export</MenuItem>
           </Menu>
 
           <button onClick={() => setShowHistory(true)} className="btn btn-secondary text-xs !py-2" title="Who did what, and when"><History className="w-4 h-4" />History</button>

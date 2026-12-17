@@ -34,29 +34,23 @@ export const fetchStockManagerIds = () => call('/managers', { operation: 'load S
 export const setStockManager = (backOfficeId, enabled) =>
   call(`/managers/${backOfficeId}`, { method: 'PUT', body: { enabled }, operation: 'update Store Manager' });
 
-// Catalog
+// Items: the store's side of the item list shared with Quotations (new
+// items go through itemRequestApiService.js).
 export const fetchStockBrands = () => call('/brands', { operation: 'load brands' });
-export const createStockBrand = (name) => call('/brands', { method: 'POST', body: { name }, operation: 'create brand' });
-export const renameStockBrand = (id, name) => call(`/brands/${id}`, { method: 'PATCH', body: { name }, operation: 'rename brand' });
-export const deleteStockBrand = (id) => call(`/brands/${id}`, { method: 'DELETE', operation: 'delete brand' });
-export const linkStockCategory = (brandId, categoryId) =>
-  call(`/brands/${brandId}/categories/${categoryId}`, { method: 'PUT', operation: 'add category to brand' });
-export const fetchStockCategories = () => call('/categories', { operation: 'load categories' });
-export const createStockCategory = (name, brandId) =>
-  call('/categories', { method: 'POST', body: { name, brand_id: brandId || undefined }, operation: 'create category' });
-
 export const fetchStockItems = (params) => call(`/items${qs(params)}`, { operation: 'load stock' });
 export const fetchStockSummary = () => call('/summary', { operation: 'load stock summary' });
 export const fetchStockItem = (id) => call(`/items/${id}`, { operation: 'load item' });
-export const createStockItem = (item) => call('/items', { method: 'POST', body: item, operation: 'create item' });
-export const updateStockItem = (id, item) => call(`/items/${id}`, { method: 'PATCH', body: item, operation: 'update item' });
-// No stock history: deleted. With history: archived, once options.archive confirms it.
+// { serialised, min_qty }
+export const updateStockSettings = (id, settings) => call(`/items/${id}`, { method: 'PATCH', body: settings, operation: 'update item' });
+// Serial numbers for units in the store that came in without one.
+export const addStockSerials = (id, serials, documentId) =>
+  call(`/items/${id}/serials`, { method: 'POST', body: { serials, document_id: documentId || undefined }, operation: 'add serial numbers' });
+export const renameStockSerial = (id, from, to) =>
+  call(`/items/${id}/serials`, { method: 'PATCH', body: { from, to }, operation: 'correct serial number' });
+// No stock history: off the Stock list. With history: archived, once options.archive confirms it.
 export const deleteStockItem = (id, options) =>
-  call(`/items/${id}`, { method: 'DELETE', body: options, operation: 'delete item' });
+  call(`/items/${id}`, { method: 'DELETE', body: options, operation: 'remove item' });
 export const restoreStockItem = (id) => call(`/items/${id}/restore`, { method: 'POST', operation: 'restore item' });
-// options: { dry_run, doc_date, vendor_id, vendor_invoice_no }
-export const importStockItems = (rows, options) =>
-  call('/items/import', { method: 'POST', body: { rows, ...options }, operation: 'import items' });
 
 // Lookups
 export const fetchStockVendors = () => call('/vendors', { operation: 'load vendors' });
@@ -72,6 +66,8 @@ export const fetchStockTechnicians = () => call('/technicians', { operation: 'lo
 export const fetchStockDocuments = (params) => call(`/documents${qs(params)}`, { operation: 'load stock history' });
 export const fetchStockDocument = (id) => call(`/documents/${id}`, { operation: 'load document' });
 export const createStockDocument = (doc) => call('/documents', { method: 'POST', body: doc, operation: 'save' });
+// An Inward on hold (a new item on it waits for approval).
+export const updateHeldInward = (id, doc) => call(`/documents/${id}`, { method: 'PUT', body: doc, operation: 'save' });
 export const decideStockDocument = (id, decision, note) =>
   call(`/documents/${id}/decision`, { method: 'POST', body: { decision, note }, operation: 'record decision' });
 export const withdrawStockDocument = (id) => call(`/documents/${id}/withdraw`, { method: 'POST', operation: 'withdraw request' });

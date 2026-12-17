@@ -24,3 +24,22 @@ export async function deleteStaffInApi(role, id) {
   const res = await authFetch(url(role, id), { method: 'DELETE', headers: authHeaders() });
   return readApiData(res, 'delete employee');
 }
+
+// Switches a removed employee's old account back on with the Add form's
+// details (offered when create answers 409 REMOVED_EMPLOYEE).
+export async function rehireStaffInApi(role, id, payload) {
+  const res = await authFetch(url(role, id, '/rehire'), {
+    method: 'POST',
+    headers: authHeaders(true),
+    body: JSON.stringify(payload)
+  });
+  return readApiData(res, 'rehire employee');
+}
+
+// A create call's error, keeping the rehire offer when there is one:
+// err.removed = { id, full_name, removed_at }.
+export function createError(body, fallback) {
+  const err = new Error(body?.error || body?.message || fallback);
+  if (body?.code === 'REMOVED_EMPLOYEE') err.removed = body.data;
+  return err;
+}

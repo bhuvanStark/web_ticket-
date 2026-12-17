@@ -1,11 +1,12 @@
 import { validateUUID } from '../middleware/validation.js';
-import { removalPreview, removeStaff, deleteStaff } from '../services/staffRemovalService.js';
+import { removalPreview, removeStaff, deleteStaff, rehireStaff } from '../services/staffRemovalService.js';
 
 // Staff removal endpoints, shared by routes/technicians.js, routes/sales.js
 // and routes/backOffice.js (see services/staffRemovalService.js):
 //   GET    /:id/removal-preview  what Remove / Delete would do
 //   POST   /:id/remove           lock out, delete attendance, hand over work
 //   DELETE /:id                  permanent, only without work history
+//   POST   /:id/rehire           switch a removed account back on (migration 062)
 // `guards` are the admin middlewares for routers that don't already apply
 // them router-wide.
 export function mountStaffRemovalRoutes(router, role, ...guards) {
@@ -29,6 +30,17 @@ export function mountStaffRemovalRoutes(router, role, ...guards) {
       res.json({ success: true, data, message: `${data.name || 'Employee'} removed` });
     } catch (error) {
       fail(res, error, 'removing employee');
+    }
+  });
+
+  // Offered by the Add form when the typed email belongs to a removed
+  // employee of this role (create answers 409 REMOVED_EMPLOYEE).
+  router.post('/:id/rehire', ...guards, validateUUID, async (req, res) => {
+    try {
+      const data = await rehireStaff(role, req.params.id, req.body, actorOf(req));
+      res.json({ success: true, data, message: `${data.full_name || 'Employee'} rehired` });
+    } catch (error) {
+      fail(res, error, 'rehiring employee');
     }
   });
 

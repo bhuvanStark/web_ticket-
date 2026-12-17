@@ -1,10 +1,10 @@
 // Stock Register tabs other than balances: parts out (technicians and demo
-// units), delivery challans, full history, approvals and the period report,
-// plus the read-only document view they all open.
+// units), outward entries, full history, approvals, Inwards on hold and the
+// period report, plus the document view they all open.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search, Loader2, Download, FileText, ChevronLeft, ChevronRight, Undo2, AlertTriangle, CheckCircle2, XCircle, Clock,
-  Wrench, Truck, FileSpreadsheet, Printer, X
+  Wrench, Truck, FileSpreadsheet, Printer, X, Pencil, PauseCircle
 } from 'lucide-react';
 import { Modal } from '../quotes/catalogShared';
 import {
@@ -18,8 +18,8 @@ import { downloadCsv, printDeliveryChallan, exportStockReportXlsx } from '../../
 const input = 'px-3 py-2 border border-[#E4E7EC] rounded-lg text-sm text-[#172033] bg-white outline-none focus:border-[#004898] focus:ring-2 focus:ring-[#004898]/10';
 const Pill = ({ tone, children, title }) => <span title={title} className={`inline-flex items-center gap-1 whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded-full border ${TONES[tone]}`}>{children}</span>;
 const DocPill = ({ doc }) => <Pill tone={doc.doc_type === 'dc' && doc.returnable ? 'amber' : DOC_TYPES[doc.doc_type]?.tone || 'gray'}>{docLabel(doc)}</Pill>;
-const STATUS_TONE = { posted: 'green', pending: 'amber', rejected: 'red', withdrawn: 'gray' };
-const STATUS_WORD = { posted: 'Posted', pending: 'Waiting for approval', rejected: 'Rejected', withdrawn: 'Withdrawn' };
+const STATUS_TONE = { posted: 'green', pending: 'amber', hold: 'amber', rejected: 'red', withdrawn: 'gray' };
+const STATUS_WORD = { posted: 'Posted', pending: 'Waiting for approval', hold: 'On hold: new item waiting', rejected: 'Rejected', withdrawn: 'Withdrawn' };
 
 function useDebounced(value, ms = 300) {
   const [v, setV] = useState(value);
@@ -31,11 +31,19 @@ const Empty = ({ icon: Icon = FileText, children }) => (
   <div className="py-14 text-center text-sm text-[#667085]"><Icon className="w-9 h-9 text-[#D0D5DD] mx-auto mb-2" />{children}</div>
 );
 
-// ---- one document, read-only ----
-export const DocumentView = ({ id, office, onClose }) => {
+// ---- one document (an Inward on hold can be edited or withdrawn) ----
+export const DocumentView = ({ id, office, canWrite, onClose, onEdit, onChanged, showToast }) => {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => { fetchStockDocument(id).then(setDoc).catch((e) => setError(e.message)); }, [id]);
+  const held = doc?.status === 'hold' && doc.doc_type === 'inward';
+  const withdraw = async () => {
+    if (!window.confirm(`Withdraw ${doc.doc_no}? Nothing was added to stock, and its invoice no can be used again.`)) return;
+    setBusy(true);
+    try { await withdrawStockDocument(doc.id); showToast?.(`${doc.doc_no} withdrawn`, 'success'); onChanged?.(); onClose(); }
+    catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(false); }
+  };
   const facts = doc ? [
     doc.vendor_name && ['Vendor', `${doc.vendor_name}${doc.vendor_gstin ? ` · ${doc.vendor_gstin}` : ''}`],
     doc.vendor_invoice_no && ['Vendor invoice', `${doc.vendor_invoice_no}${doc.vendor_invoice_date ? ` · ${formatDay(doc.vendor_invoice_date)}` : ''}`],
@@ -62,7 +70,19 @@ export const DocumentView = ({ id, office, onClose }) => {
               {doc.doc_type === 'dc' && doc.status === 'posted' && (
                 <button onClick={() => printDeliveryChallan(doc)} className="btn btn-secondary text-xs ml-auto"><Printer className="w-4 h-4" />Challan PDF</button>
               )}
+              {held && canWrite && (
+                <div className="ml-auto flex gap-2">
+                  <button onClick={withdraw} disabled={busy} className="btn btn-secondary text-xs !text-[#B42318]"><XCircle className="w-4 h-4" />Withdraw</button>
+                  <button onClick={() => onEdit?.(doc)} disabled={busy} className="btn btn-primary text-xs"><Pencil className="w-4 h-4" />Edit</button>
+                </div>
+              )}
             </div>
+            {held && (
+              <p className={`flex items-start gap-2 text-xs rounded-lg px-3 py-2 border ${doc.hold_note ? 'text-[#B42318] bg-[#FEF3F2] border-[#FECDCA]' : 'text-[#93370D] bg-[#FFFAEB] border-[#FEDF89]'}`}>
+                <PauseCircle className="w-4 h-4 shrink-0" />
+                {doc.hold_note || 'Nothing is in stock from this Inward yet. A new item on it is waiting for the Quotations team or the Super Admin; it posts by itself once that is approved.'}
+              </p>
+            )}
             <dl className="grid grid-cols-[120px_1fr] gap-x-4 gap-y-1.5 text-xs">
               {facts.map(([k, v]) => <React.Fragment key={k}><dt className="text-[#667085]">{k}</dt><dd className="font-semibold text-[#172033] break-words">{v}</dd></React.Fragment>)}
             </dl>
@@ -76,6 +96,8 @@ export const DocumentView = ({ id, office, onClose }) => {
                   {doc.lines.map((l) => (
                     <tr key={l.line_no}>
                       <td className="px-3 py-2"><p className="font-bold text-[#172033]">{l.brand_name} · <span className="font-mono">{l.model_no}</span></p><p className="text-[11px] text-[#667085]">{l.name}</p>
+                        {l.catalog_status === 'pending' && <p className="text-[10px] font-bold text-[#B54708] mt-0.5">New item · waiting for approval</p>}
+                        {l.catalog_status === 'rejected' && <p className="text-[10px] font-bold text-[#B42318] mt-0.5">New item · rejected</p>}
                         {l.serials?.length > 0 && <p className="text-[10px] font-mono text-[#475467] mt-0.5">{l.serials.join(', ')}</p>}</td>
                       <td className="px-3 py-2 text-[#475467] whitespace-nowrap">{l.from_state ? STATE_LABEL[l.from_state] : 'New'} → {STATE_LABEL[l.to_state]}</td>
                       <td className="px-3 py-2 text-right font-extrabold tabular-nums">{l.qty}</td>
@@ -232,7 +254,7 @@ const Pager = ({ page, total, size, onPage }) => total > size && (
   </div>
 );
 
-const HISTORY_TYPES = [['', 'All types'], ['inward', 'Goods In'], ['dc', 'Delivery Challans'], ['issue,return,consume', 'Ticket parts'],
+const HISTORY_TYPES = [['', 'All types'], ['inward', 'Inward'], ['dc', 'Outward'], ['issue,return,consume', 'Ticket parts'],
   ['faulty,repaired,write_off', 'Faulty & repairs'], ['correction', 'Corrections']];
 
 const docCsvRows = (rows) => [['Document', 'Date', 'Type', 'Status', 'Party', 'Site', 'PO', 'Ticket', 'Technician', 'Vendor invoice', 'Lines', 'Qty', 'Recorded by', 'Recorded at'],
@@ -259,7 +281,7 @@ export const HistoryTab = ({ refreshKey, onOpen, showToast, fixedType, emptyText
   useEffect(() => { setPage(1); }, [type, status, from, to, term]);
   const exportCsv = async () => {
     const all = await fetchStockDocuments({ ...params, limit: 200 });
-    downloadCsv(docCsvRows(all.rows), `Tasktel_Stock_${fixedType === 'dc' ? 'Challans' : 'History'}_${istToday()}.csv`);
+    downloadCsv(docCsvRows(all.rows), `Tasktel_Stock_${fixedType === 'dc' ? 'Outward' : 'History'}_${istToday()}.csv`);
     if (all.total > all.rows.length) showToast(`Exported the latest ${all.rows.length} of ${all.total} — narrow the dates for the rest`, 'info');
   };
   return (
@@ -277,7 +299,7 @@ export const HistoryTab = ({ refreshKey, onOpen, showToast, fixedType, emptyText
         )}
         {!fixedType && (
           <select value={status} onChange={(e) => setStatus(e.target.value)} className={`${input} text-xs font-semibold`}>
-            <option value="">Any status</option><option value="posted">Posted</option><option value="pending">Waiting for approval</option>
+            <option value="">Any status</option><option value="posted">Posted</option><option value="pending">Waiting for approval</option><option value="hold">On hold</option>
             <option value="rejected">Rejected</option><option value="withdrawn">Withdrawn</option>
           </select>
         )}
@@ -296,6 +318,34 @@ export const HistoryTab = ({ refreshKey, onOpen, showToast, fixedType, emptyText
             className="btn btn-secondary text-[11px] !py-1 !px-2"><Printer className="w-3.5 h-3.5" />PDF</button>
         ) : null} />
       <Pager page={page} total={data.total} size={50} onPage={setPage} />
+    </div>
+  );
+};
+
+// ---- Inwards on hold: a new item on them waits for approval ----
+export const OnHoldList = ({ canWrite, refreshKey, onOpen, onEdit, showToast }) => {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(() => {
+    setLoading(true);
+    fetchStockDocuments({ status: 'hold', limit: 100 }).then((d) => setRows(d.rows)).catch((e) => showToast(e.message, 'error')).finally(() => setLoading(false));
+  }, [showToast]);
+  useEffect(() => { load(); }, [load, refreshKey]);
+  const edit = async (d) => { try { onEdit(await fetchStockDocument(d.id)); } catch (e) { showToast(e.message, 'error'); } };
+  if (!loading && !rows.length) return null;
+  return (
+    <div className="card border border-[#E4E7EC] overflow-hidden">
+      <div className="p-4 border-b border-[#E4E7EC]">
+        <p className="text-sm font-extrabold text-[#172033] flex items-center gap-2"><PauseCircle className="w-4 h-4 text-[#B54708]" />Inwards on hold</p>
+        <p className="text-xs text-[#667085]">Nothing from these is in stock yet. Each posts by itself once its new item is approved{canWrite ? '; edit one to drop or replace that item and post the rest now' : ''}.</p>
+      </div>
+      <DocumentsTable rows={rows} loading={loading} onOpen={onOpen} emptyText="No Inward is on hold."
+        extra={(d) => (
+          <div className="flex flex-col items-end gap-1">
+            {d.hold_note && <span className="text-[10px] font-bold text-[#B42318] max-w-[220px] truncate" title={d.hold_note}>{d.hold_note}</span>}
+            {canWrite && <button onClick={() => edit(d)} className="btn btn-secondary text-[11px] !py-1 !px-2.5"><Pencil className="w-3.5 h-3.5" />Edit</button>}
+          </div>
+        )} />
     </div>
   );
 };
@@ -382,7 +432,7 @@ const mondayOf = (day) => {
   d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
   return d.toISOString().slice(0, 10);
 };
-const REPORT_COLS = [['Opening', 'opening'], ['Goods In', 'goods_in'], ['Sold', 'sold'], ['Used', 'used'], ['Out', 'issued'], ['Back', 'returned'],
+const REPORT_COLS = [['Opening', 'opening'], ['Inward', 'goods_in'], ['Sold', 'sold'], ['Used', 'used'], ['Out', 'issued'], ['Back', 'returned'],
   ['Faulty', 'faulty'], ['Repaired', 'repaired'], ['Correct.', 'adjusted'], ['Closing', 'closing']];
 
 export const ReportTab = ({ office, refreshKey, showToast }) => {

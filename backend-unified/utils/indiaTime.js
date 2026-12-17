@@ -67,3 +67,19 @@ export function formatDateOnly(value) {
   const d = new Date(value);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+// An optional From / To filter (YYYY-MM-DD, both ends inclusive, either may
+// be left out), as the Sales "My Leads" and Daily Report lists send it.
+// Returns { from, to } with blanks as null, or throws a 400 for a bad or
+// reversed range.
+export function parseDateRange(from, to) {
+  const clean = (value) => (value == null || value === '' ? null : String(value));
+  const range = { from: clean(from), to: clean(to) };
+  for (const value of [range.from, range.to]) {
+    if (value && !isValidDateKey(value)) throw Object.assign(new Error('Dates must be YYYY-MM-DD'), { status: 400 });
+  }
+  if (range.from && range.to && range.from > range.to) {
+    throw Object.assign(new Error('From date must be on or before To date'), { status: 400 });
+  }
+  return range;
+}

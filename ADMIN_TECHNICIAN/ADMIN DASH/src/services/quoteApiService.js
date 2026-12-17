@@ -86,8 +86,9 @@ export const createQuoteVersion = (id) => call(`/${id}/versions`, { method: 'POS
 export const fetchQuoteVersion = (id, versionId) => call(`/${id}/versions/${versionId}`, { operation: 'load version' });
 export const saveQuoteVersion = (id, versionId, body) =>
   call(`/${id}/versions/${versionId}`, { method: 'PUT', body, operation: 'save quotation' });
-export const recordQuoteExport = (id, versionId, format, internal, accounting = false) =>
-  call(`/${id}/versions/${versionId}/exported`, { method: 'POST', body: { format, internal, accounting }, operation: 'log export' });
+// boq: the BOQ Export (sent as `accounting`, its name before 2026-12-16).
+export const recordQuoteExport = (id, versionId, format, internal, boq = false) =>
+  call(`/${id}/versions/${versionId}/exported`, { method: 'POST', body: { format, internal, accounting: boq }, operation: 'log export' });
 export const fetchQuoteEvents = (id) => call(`/${id}/events`, { operation: 'load history' });
 
 // Edit lease — one editor per quotation. `takeover` replaces someone else's.

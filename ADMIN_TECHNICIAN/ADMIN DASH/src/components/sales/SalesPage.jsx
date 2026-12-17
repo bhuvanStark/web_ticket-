@@ -15,6 +15,9 @@ import { EMPLOYEE_LOCATIONS } from '../../utils/employeeLocations';
 import { validateForm, required, email as emailRule, phone as phoneRule, minLength } from '../../utils/validation';
 import { fetchSalesInApi, createSalesInApi, updateSalesInApi } from '../../services/salesApiService';
 import { RemoveStaffDialog } from '../common/RemoveStaffDialog';
+import { RehireNotice } from '../common/RehireNotice';
+import { formatIndiaDay } from '../../utils/dateKey';
+import { rehireStaffInApi } from '../../services/staffRemovalApiService';
 // TaskPro Sales Module V1 — Leads tab, additive alongside the roster tab below.
 import { AdminLeadsTab } from './AdminLeadsTab';
 import { AdminLeadsAnalyticsTab } from './AdminLeadsAnalyticsTab';
@@ -37,6 +40,8 @@ const SalesFormModal = ({ mode, employee, onClose, onSaved, showToast }) => {
   const [errors, setErrors] = useState({});
   const [touched, setTouched] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // { id, full_name, removed_at } when the typed email is a removed employee's.
+  const [rehire, setRehire] = useState(null);
 
   const rules = {
     fullName: [required('Name is required'), minLength(2)],
@@ -51,17 +56,22 @@ const SalesFormModal = ({ mode, employee, onClose, onSaved, showToast }) => {
       errFor(n) ? 'border-[#DC2626] focus:border-[#DC2626]' : 'border-[#E4E7EC] focus:border-[#004898]'
     }`;
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const checkForm = () => {
     const found = validateForm(values(), rules);
     setErrors(found);
     setTouched({ fullName: true, email: true, phone: true });
     if (Object.keys(found).length > 0) {
       showToast('Please fix the highlighted fields.', 'error');
-      return;
+      return false;
     }
+    return true;
+  };
+  const payloadOf = () => ({ full_name: fullName.trim(), email: email.trim(), phone: phone.trim(), location: location || null });
 
-    const payload = { full_name: fullName.trim(), email: email.trim(), phone: phone.trim(), location: location || null };
+  const handleSave = async (e) => {
+    e.preventDefault();
+    if (!checkForm()) return;
+    const payload = payloadOf();
     setIsSubmitting(true);
     try {
       if (isEdit) await updateSalesInApi(employee.id, payload);
@@ -69,7 +79,22 @@ const SalesFormModal = ({ mode, employee, onClose, onSaved, showToast }) => {
       showToast(`Sales employee ${isEdit ? 'updated' : 'added'} successfully.`, 'success');
       onSaved();
     } catch (err) {
-      showToast(err.message || 'Save failed', 'error');
+      if (err.removed) setRehire(err.removed);
+      else showToast(err.message || 'Save failed', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRehire = async () => {
+    if (!checkForm()) return;
+    setIsSubmitting(true);
+    try {
+      const done = await rehireStaffInApi('sales', rehire.id, payloadOf());
+      showToast(`${done.full_name} re-added (was removed on ${formatIndiaDay(done.previously_removed_at)}).`, 'success');
+      onSaved();
+    } catch (err) {
+      showToast(err.message || 'Rehire failed', 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -96,7 +121,7 @@ const SalesFormModal = ({ mode, employee, onClose, onSaved, showToast }) => {
               <label className="form-label">Email *</label>
               <input
                 type="email" value={email}
-                onChange={(e) => { setEmail(e.target.value); if (touched.email) markTouched('email'); }}
+                onChange={(e) => { setEmail(e.target.value); setRehire(null); if (touched.email) markTouched('email'); }}
                 onBlur={() => markTouched('email')}
                 placeholder="name@company.com"
                 className={inputCls('email')}
@@ -126,10 +151,14 @@ const SalesFormModal = ({ mode, employee, onClose, onSaved, showToast }) => {
             </select>
           </div>
 
+          {rehire && (
+            <RehireNotice removed={rehire} busy={isSubmitting} onRehire={handleRehire} onCancel={() => setRehire(null)} />
+          )}
+
       </ModalBody>
       <ModalFooter>
         <button type="button" onClick={onClose} disabled={isSubmitting} className={btnSecondary}>Cancel</button>
-        <button type="submit" disabled={isSubmitting} className={btnPrimary}>
+        <button type="submit" disabled={isSubmitting || Boolean(rehire)} className={btnPrimary}>
           <CheckCircle className="w-4 h-4" />
           <span>{isSubmitting ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Employee'}</span>
         </button>

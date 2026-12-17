@@ -1,5 +1,11 @@
 import { query, withTransaction } from '../config/database.js';
+import { hashPassword } from '../middleware/auth.js';
 import { reassignLeadsForDeactivatedSales, archiveClosedLeadsForRemovedSales } from './leadService.js';
+
+// Technicians onboarded (or rehired) through the dashboard get this password
+// until they change it; it is hashed like any other, never stored in plain
+// text. Admins need it for "view as technician".
+export const DEFAULT_TECHNICIAN_PASSWORD = '123456';
 
 // Staff removal (PLAN_Staff_Removal.md, migration 040).
 //
@@ -177,5 +183,100 @@ export async function deleteStaff(role, id) {
     await client.query(`DELETE FROM attendance_records WHERE ${ownerColumn} = $1`, [id]);
     await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
     return { id, name: person.full_name };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rehire (migration 062). There is no list of removed staff: the admin just
+// adds the person again in the same role. Create finds the removed row by
+// email and answers 409 REMOVED_EMPLOYEE; the form then offers "Rehire",
+// which calls rehireStaff with the details just typed.
+
+// Same-role account with this email (case-insensitive, matching the
+// lower(email) unique indexes), removed or not. Plain equality, so an email
+// with '_' or '%' can never match someone else's the way ILIKE would.
+export async function findStaffByEmail(role, email, run = query) {
+  const { table } = roleConfig(role);
+  const { rows } = await run(
+    `SELECT id, full_name, removed_at FROM ${table} WHERE lower(email) = lower($1)`,
+    [String(email || '').trim()]
+  );
+  return rows[0] || null;
+}
+
+// The 409 a create route sends when the email belongs to a removed employee
+// of the same role, or null when it doesn't.
+export function removedEmployeeConflict(existing) {
+  if (!existing?.removed_at) return null;
+  return {
+    success: false,
+    code: 'REMOVED_EMPLOYEE',
+    error: `This email belonged to ${existing.full_name}, who was removed. Rehire them instead?`,
+    data: { id: existing.id, full_name: existing.full_name, removed_at: existing.removed_at }
+  };
+}
+
+const trimOrNull = (value) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text || null;
+};
+
+// Access a rehired person starts without. Each is granted again by hand.
+const ACCESS_TABLES = {
+  technician: ['broadcast_senders', 'project_members'],
+  sales: ['broadcast_senders'],
+  back_office: ['broadcast_senders', 'quote_managers', 'stock_managers', 'tally_makers']
+};
+
+// actor: { type: 'admin', id }. body: the Add form's fields; email must be
+// the removed account's own email, so a rehire is always the one the form
+// found.
+export async function rehireStaff(role, id, body, actor) {
+  const { table, ownerColumn, label } = roleConfig(role);
+  const fullName = trimOrNull(body?.full_name);
+  const email = trimOrNull(body?.email);
+  if (!fullName || !email) throw fail(400, 'full_name and email are required');
+
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `SELECT id, email, full_name, removed_at, removed_by FROM ${table} WHERE id = $1 FOR UPDATE`, [id]
+    );
+    const person = rows[0];
+    if (!person) throw fail(404, `${label} not found`);
+    if (!person.removed_at) throw fail(409, `${person.full_name || label} is not removed, so there is nothing to rehire`);
+    if (person.email.toLowerCase() !== email.toLowerCase()) {
+      throw fail(400, 'The email does not match the removed employee');
+    }
+
+    const sets = ['full_name = $2', 'phone = $3', 'location = $4'];
+    const values = [id, fullName, trimOrNull(body.phone), trimOrNull(body.location)];
+    if (role === 'technician') {
+      values.push(trimOrNull(body.specialization), trimOrNull(body.role_title), await hashPassword(DEFAULT_TECHNICIAN_PASSWORD));
+      sets.push('specialization = $5', 'role_title = $6', 'password_hash = $7', "status = 'available'");
+    }
+    // token_version moves on again so nothing issued before the rehire works.
+    const { rows: [rehired] } = await client.query(
+      `UPDATE ${table}
+          SET ${sets.join(', ')}, is_active = true, removed_at = NULL, removed_by = NULL,
+              token_version = token_version + 1, updated_at = now()
+        WHERE id = $1
+        RETURNING *`,
+      values
+    );
+
+    const column = (accessTable) => (accessTable === 'project_members' ? 'technician_id' : ownerColumn);
+    for (const accessTable of ACCESS_TABLES[role]) {
+      await client.query(`DELETE FROM ${accessTable} WHERE ${column(accessTable)} = $1`, [id]);
+    }
+
+    await client.query(
+      `INSERT INTO staff_rehires (role, person_id, removed_at, removed_by, rehired_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [role, id, person.removed_at, person.removed_by, actor?.id || null]
+    );
+
+    delete rehired.password_hash;
+    delete rehired.token_version;
+    return { ...rehired, previously_removed_at: person.removed_at };
   });
 }

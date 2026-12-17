@@ -1,4 +1,5 @@
-// Stock Register exports: CSV lists, the Delivery Challan PDF (browser print,
+// Stock Register exports: CSV lists, the Delivery Challan PDF printed for an
+// Outward (the paper keeps its legal name; browser print,
 // like the quotation PDF) and the period report workbook.
 const COMPANY = 'Tasktel Technologees Pvt. Ltd.';
 const ADDRESS_LINES = [
@@ -132,7 +133,7 @@ export async function exportStockReportXlsx(report, { withValue }) {
     row.height = 22;
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
   };
-  const NUMS = [['Opening', 'opening'], ['Goods In', 'goods_in'], ['Sold (DC)', 'sold'], ['Used at site', 'used'],
+  const NUMS = [['Opening', 'opening'], ['Inward', 'goods_in'], ['Sold (Outward)', 'sold'], ['Used at site', 'used'],
     ['Issued / demo out', 'issued'], ['Returned', 'returned'], ['Faulty', 'faulty'], ['Repaired', 'repaired'],
     ['Corrections', 'adjusted'], ['Closing', 'closing'], ...(withValue ? [['Closing value (₹)', 'value']] : [])];
 

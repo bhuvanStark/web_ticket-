@@ -379,18 +379,27 @@ const ITEM_SELECT = `
 
 const itemRow = (row) => toNum(row, ['price', 'gst_rate']);
 
+// An item's own fields (everything but brand and category). Also used for
+// new-item requests from Stock (itemRequestService.js), where the price may
+// be left for the approver.
+export function parseItemFields(body, { priceRequired = true } = {}) {
+  return {
+    model_no: text(body.model_no, 'Model no', 100, { required: true }),
+    series: text(body.series, 'Series', 200),
+    model_name: text(body.model_name, 'Description', 200, { required: true }),
+    hsn_code: text(body.hsn_code, 'HSN/SAC code', 20, { required: HSN_REQUIRED && priceRequired }),
+    price: number(body.price, 'Price', { required: priceRequired, max: 1e11 }),
+    gst_rate: number(body.gst_rate, 'GST %', { max: 100, fallback: 18 }),
+    remark: text(body.remark, 'Model name / make', 1000),
+    product_link: link(body.product_link, 'Product link')
+  };
+}
+
 export function parseItem(body) {
   return {
     group_id: uuid(body.group_id, 'Brand'),
     category_id: uuid(body.category_id, 'Category'),
-    model_no: text(body.model_no, 'Model no', 100, { required: true }),
-    series: text(body.series, 'Series', 200),
-    model_name: text(body.model_name, 'Description', 200, { required: true }),
-    hsn_code: text(body.hsn_code, 'HSN/SAC code', 20, { required: HSN_REQUIRED }),
-    price: number(body.price, 'Price', { required: true, max: 1e11 }),
-    gst_rate: number(body.gst_rate, 'GST %', { max: 100, fallback: 18 }),
-    remark: text(body.remark, 'Model name / make', 1000),
-    product_link: link(body.product_link, 'Product link')
+    ...parseItemFields(body)
   };
 }
 
@@ -577,9 +586,27 @@ export async function deleteItems(ids) {
   if (!Array.isArray(ids) || ids.length === 0) throw fail(400, 'No items selected');
   if (ids.length > 1000) throw fail(400, 'Delete at most 1000 items at a time');
   ids.forEach((id) => uuid(id, 'Item'));
-  // Saved quotes keep their copied item fields (quote_lines.item_id → NULL).
-  const { rowCount } = await query('DELETE FROM quote_items WHERE id = ANY($1::uuid[])', [ids]);
-  return { deleted: rowCount };
+  return withTransaction(async (client) => {
+    // The item list is shared with Stock (migration 061). An item the store
+    // has moved or holds can't go: its stock history points at it. A stock
+    // row with nothing on it is just removed along with the item.
+    const { rows: used } = await client.query(
+      `SELECT n.brand_name, n.model_no FROM stock_items s JOIN stock_item_names n ON n.id = s.id
+        WHERE s.quote_item_id = ANY($1::uuid[])
+          AND (s.qty_store + s.qty_out + s.qty_faulty + s.qty_client > 0
+               OR EXISTS (SELECT 1 FROM stock_movements m WHERE m.item_id = s.id))
+        ORDER BY 1, 2 FOR UPDATE OF s`,
+      [ids]
+    );
+    if (used.length) {
+      const names = used.map((u) => `${u.brand_name || ''} ${u.model_no || ''}`.trim());
+      throw fail(400, `${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''} ${used.length === 1 ? 'is' : 'are'} used in Stock, so ${used.length === 1 ? 'it' : 'they'} can't be deleted. Unselect ${used.length === 1 ? 'it' : 'them'} and try again.`);
+    }
+    await client.query('DELETE FROM stock_items WHERE quote_item_id = ANY($1::uuid[])', [ids]);
+    // Saved quotes keep their copied item fields (quote_lines.item_id → NULL).
+    const { rowCount } = await client.query('DELETE FROM quote_items WHERE id = ANY($1::uuid[])', [ids]);
+    return { deleted: rowCount };
+  });
 }
 
 // Excel import: rows are { group, category, model_no, model_name, series,
@@ -1253,7 +1280,7 @@ export async function recordExport(quoteId, versionId, body, { by, admin }) {
     [uuid(versionId, 'Version'), uuid(quoteId, 'Quote')]);
   if (!rows[0]) throw fail(404, 'Version not found');
   await logEvent({ query }, quoteId, 'exported', {
-    by, admin, versionNo: rows[0].version_no, detail: `${body.accounting ? 'Accounting' : body.internal ? 'Internal' : 'Client'} ${format}`
+    by, admin, versionNo: rows[0].version_no, detail: `${body.accounting ? 'BOQ' : body.internal ? 'Internal' : 'Client'} ${format}`
   });
 }
 

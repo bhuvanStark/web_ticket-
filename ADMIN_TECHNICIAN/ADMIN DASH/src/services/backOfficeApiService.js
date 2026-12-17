@@ -5,6 +5,7 @@
 // (/api/back-office) matching the backend route; the JWT role/DB table stay
 // back_office (underscored) — see routes/backOffice.js.
 import { authFetch, readApiData, authHeaders, API_BASE_URL } from './adminApiService';
+import { createError } from './staffRemovalApiService';
 
 export async function fetchBackOfficeInApi() {
   const res = await authFetch(`${API_BASE_URL}/back-office`, { headers: authHeaders() });
@@ -19,7 +20,7 @@ export async function createBackOfficeInApi(payload) {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(body?.error || 'Failed to create Back-Office employee');
+    throw createError(body, 'Failed to create Back-Office employee');
   }
   return readApiData(res, 'create Back-Office employee');
 }

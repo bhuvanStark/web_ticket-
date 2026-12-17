@@ -1,6 +1,7 @@
 // Stock Register — nav entries, access hook, labels and formatters shared by
-// the module's pages. The module is isolated: it reads tickets, customers
-// and technicians through /api/stock only and shares nothing with Quotations.
+// the module's pages. Items come from the list shared with Quotations
+// (/api/item-requests); tickets, stock customers and technicians are read
+// through /api/stock.
 import { useEffect, useState } from 'react';
 import { Boxes, PackageCheck } from 'lucide-react';
 import { fetchStockAccess } from '../../services/stockApiService';
@@ -45,8 +46,8 @@ export function useStockAccess(enabled = true, { recheck = false } = {}) {
 
 // What each document is called on screen, and the tone of its pill.
 export const DOC_TYPES = {
-  inward: { label: 'Goods In', short: 'In', tone: 'green' },
-  dc: { label: 'Delivery Challan', short: 'DC', tone: 'blue' },
+  inward: { label: 'Inward', short: 'In', tone: 'green' },
+  dc: { label: 'Outward', short: 'Out', tone: 'blue' },
   issue: { label: 'Issued to ticket', short: 'Issue', tone: 'violet' },
   return: { label: 'Returned', short: 'Return', tone: 'green' },
   consume: { label: 'Used at site', short: 'Used', tone: 'blue' },
@@ -55,7 +56,7 @@ export const DOC_TYPES = {
   write_off: { label: 'Written off', short: 'Write-off', tone: 'red' },
   correction: { label: 'Count correction', short: 'Correction', tone: 'amber' }
 };
-export const docLabel = (doc) => (doc.doc_type === 'dc' && doc.returnable ? 'Returnable DC (demo)' : DOC_TYPES[doc.doc_type]?.label || doc.doc_type);
+export const docLabel = (doc) => (doc.doc_type === 'dc' && doc.returnable ? 'Returnable Outward (demo)' : DOC_TYPES[doc.doc_type]?.label || doc.doc_type);
 
 export const STATE_LABEL = { store: 'In store', out: 'Out', client: 'Client', faulty: 'Faulty', gone: 'Removed' };
 
@@ -108,3 +109,6 @@ export const newRequestKey = () =>
 
 // Serial numbers typed one per line, or separated by commas / spaces.
 export const parseSerials = (text) => String(text || '').split(/[\n,;\s]+/).map((s) => s.trim()).filter(Boolean);
+
+// The serials typed into SerialInputs' boxes, cleaned (blank boxes dropped).
+export const enteredSerials = (values) => (values || []).map((v) => String(v || '').trim()).filter(Boolean);

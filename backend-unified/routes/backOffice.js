@@ -9,7 +9,7 @@ import { supabase } from '../config/supabaseClient.js';
 import { requireAdmin, requirePermission } from '../middleware/auth.js';
 import { validateUUID } from '../middleware/validation.js';
 import { mountStaffRemovalRoutes } from './staffRemoval.js';
-import { removeStaff } from '../services/staffRemovalService.js';
+import { removeStaff, findStaffByEmail, removedEmployeeConflict } from '../services/staffRemovalService.js';
 
 const router = express.Router();
 router.use(requireAdmin, requirePermission('back_office'));
@@ -56,16 +56,14 @@ router.post('/', async (req, res) => {
     // on lower(email), so an exact-match check here let a case-variant
     // duplicate reach the insert below and surface as a raw 500 instead of
     // this clean 400 (audit finding #2).
-    const { data: existing } = await supabase
-      .from('back_office')
-      .select('id, removed_at')
-      .ilike('email', email)
-      .maybeSingle();
-
+    // Case-insensitive, like the lower(email) unique index. A removed
+    // employee keeps their row and email, so the same email in the same
+    // role is offered as a rehire (409 REMOVED_EMPLOYEE, migration 062).
+    const existing = await findStaffByEmail('back_office', email);
     if (existing) {
-      // Staff removal: a removed employee keeps their row (and email).
-      const error = existing.removed_at ? "This email belongs to a removed employee and can't be reused yet." : 'A Back-Office employee with this email already exists';
-      return res.status(400).json({ success: false, error });
+      const removed = removedEmployeeConflict(existing);
+      if (removed) return res.status(409).json(removed);
+      return res.status(400).json({ success: false, error: 'A Back-Office employee with this email already exists' });
     }
 
     const { data, error } = await supabase

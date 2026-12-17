@@ -1,20 +1,27 @@
 // The forms that move stock. One dialog per document type, sharing a line
-// editor: pick an item, then a quantity (or, for serial-tracked items, the
-// exact units). The server re-checks everything; this only guides.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PackagePlus, Truck, Wrench, AlertTriangle, RotateCcw, Trash2, Scale, Search, Plus, X, Loader2, CheckCircle2, Undo2, Pencil } from 'lucide-react';
+// editor: pick an item, then a quantity and, for serial-tracked items, the
+// units. An Inward picks from the item list shared with Quotations (or adds
+// a new item there, which may wait for approval: the Inward is then saved
+// "on hold"); serial numbers are optional on the way in. Anything leaving
+// the store is picked by serial. The server re-checks everything; this only
+// guides.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PackagePlus, Truck, Wrench, AlertTriangle, RotateCcw, Trash2, Scale, Search, Plus, X, Loader2, CheckCircle2, Undo2, Pencil, Clock, Hash } from 'lucide-react';
 import { Modal } from '../quotes/catalogShared';
 import { similarNames, exactMatch } from '../quotes/catalogShared';
 import {
   fetchStockItems, fetchStockItem, fetchStockVendors, createStockVendor, fetchStockCustomers, createStockCustomer, updateStockCustomer,
-  fetchStockTickets, fetchStockDocuments, createStockDocument
+  fetchStockTickets, fetchStockDocuments, createStockDocument, updateHeldInward, addStockSerials
 } from '../../services/stockApiService';
-import { istToday, newRequestKey, parseSerials, formatQty } from './stockShared';
+import { searchCatalog, fetchItemRequestAccess } from '../../services/itemRequestApiService';
+import { ItemRequestForm } from '../catalog/ItemRequestForm';
+import { SerialInputs } from './SerialInputs';
+import { istToday, newRequestKey, formatQty, enteredSerials } from './stockShared';
 
 // Where each document takes stock from (null = new units arriving).
 export const DOC_FORMS = {
-  inward: { title: 'Goods In', icon: PackagePlus, from: null, action: 'Record goods in' },
-  dc: { title: 'Delivery Challan', icon: Truck, from: 'store', action: 'Create challan' },
+  inward: { title: 'Inward', icon: PackagePlus, from: null, action: 'Record inward' },
+  dc: { title: 'Outward', icon: Truck, from: 'store', action: 'Create outward' },
   issue: { title: 'Issue Parts to a Ticket', icon: Wrench, from: 'store', action: 'Issue parts' },
   faulty: { title: 'Mark as Faulty', icon: AlertTriangle, from: 'store', action: 'Send for approval' },
   repaired: { title: 'Repaired — Back to Store', icon: RotateCcw, from: 'faulty', action: 'Put back in store' },
@@ -254,7 +261,18 @@ const TicketField = ({ ticket, technicianId, onTicket, onTechnician }) => {
 };
 
 // ---- lines ----
-const ItemSearch = ({ from, onPick, exclude }) => {
+// A line's item: { id (stock row, if the store has one), quote_item_id,
+// brand_name, model_no, name, serialised, qty_store, qty_faulty,
+// newToStock (never held: its serial tracking is chosen on the line),
+// pending (a new item waiting for approval) }.
+const lineKey = (it) => it.id || `q:${it.quote_item_id}`;
+const fromCatalog = (r) => ({
+  id: r.stock_item_id || null, quote_item_id: r.quote_item_id, brand_name: r.brand_name, category_name: r.category_name,
+  model_no: r.model_no, name: r.name, serialised: Boolean(r.serialised), qty_store: r.qty_store, qty_faulty: r.qty_faulty,
+  newToStock: !r.stock_item_id, archived: r.archived
+});
+
+const ItemSearch = ({ from, catalog, onPick, exclude, onNewItem }) => {
   const [q, setQ] = useState('');
   const [rows, setRows] = useState([]);
   const [open, setOpen] = useState(false);
@@ -263,10 +281,13 @@ const ItemSearch = ({ from, onPick, exclude }) => {
   useEffect(() => {
     if (!open) return undefined;
     let alive = true;
-    fetchStockItems({ search: term, status: from === 'faulty' ? 'faulty' : undefined, limit: 10 })
-      .then((d) => { if (alive) setRows(d.rows); }).catch(() => {});
+    const load = catalog
+      ? searchCatalog(term, 15).then((list) => list.map(fromCatalog))
+      : fetchStockItems({ search: term, status: from === 'faulty' ? 'faulty' : undefined, limit: 10 })
+        .then((d) => d.rows.filter((r) => r.catalog_status === 'approved'));
+    load.then((list) => { if (alive) setRows(list); }).catch(() => {});
     return () => { alive = false; };
-  }, [term, open, from]);
+  }, [term, open, from, catalog]);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
   // Faulty stock exists only once the Super Admin approves a "Mark as
   // faulty" request, so an empty list says how many are still waiting.
@@ -275,81 +296,138 @@ const ItemSearch = ({ from, onPick, exclude }) => {
     if (from !== 'faulty') return;
     fetchStockDocuments({ type: 'faulty', status: 'pending', limit: 1 }).then((d) => setPendingFaulty(d.total)).catch(() => {});
   }, [from]);
-  const emptyText = from !== 'faulty' ? 'No items match.'
+  const emptyText = from !== 'faulty' ? (catalog ? 'No item in the list matches.' : 'No items match.')
     : `${term.trim() ? `No faulty item matches “${term.trim()}”.` : 'Nothing is marked faulty right now.'} Items show here once the Super Admin approves a “Mark as faulty” request${
       pendingFaulty ? ` (${pendingFaulty} waiting for approval).` : '.'}`;
   // The list closes a moment after blur (so a click on it still lands);
   // coming back before then must cancel that close.
   const show = () => { clearTimeout(closeTimer.current); setOpen(true); };
   return (
-    <div className="relative">
-      <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-      <input value={q} onFocus={show} onBlur={() => { closeTimer.current = setTimeout(() => setOpen(false), 150); }}
-        onChange={(e) => { setQ(e.target.value); show(); }}
-        placeholder="Add an item: search brand, model no or name" className={`${input} pl-9`} />
+    <div className="flex gap-2">
+      <div className="relative flex-1 min-w-0">
+        <Search className="w-4 h-4 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input value={q} onFocus={show} onBlur={() => { closeTimer.current = setTimeout(() => setOpen(false), 150); }}
+          onChange={(e) => { setQ(e.target.value); show(); }}
+          placeholder={catalog ? 'Add an item: search the item list by brand, model no or name' : 'Add an item: search brand, model no or name'} className={`${input} pl-9`} />
+        {open && (
+          <div className="absolute z-10 left-0 right-0 mt-1 max-h-64 overflow-y-auto rounded-xl border border-[#E4E7EC] bg-white shadow-lg divide-y divide-[#F2F4F7]">
+            {rows.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-[#98A2B3] space-y-1.5">
+                <p>{emptyText}</p>
+                {onNewItem && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { setOpen(false); onNewItem(); }} className="font-bold text-[#004898] hover:underline">+ Add it as a new item</button>}
+              </div>
+            ) : rows.map((it) => {
+              const avail = from ? it[AVAILABLE[from]] : null;
+              const used = exclude.has(lineKey(it));
+              const blocked = used || (from && avail === 0) || it.archived;
+              return (
+                <button key={lineKey(it)} type="button" disabled={blocked} onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { onPick(it); setQ(''); setOpen(false); }}
+                  className="w-full text-left px-3 py-2 hover:bg-[#EFF5FC] disabled:opacity-40 disabled:hover:bg-white flex items-center justify-between gap-3">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-bold text-[#172033] truncate">{it.brand_name} · {it.model_no}</span>
+                    <span className="block text-[11px] text-[#667085] truncate">{it.name}{it.serialised ? ' · serial-tracked' : ''}</span>
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#475467] shrink-0">
+                    {used ? 'Added' : it.archived ? 'Archived' : from ? `${formatQty(avail)} ${STATE_WORD[from]}` : it.newToStock ? 'Not in stock yet' : `${formatQty(it.qty_store)} in store`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {onNewItem && (
+        <button type="button" onClick={onNewItem} className="btn btn-secondary text-xs shrink-0" title="The item isn't in the list yet"><Plus className="w-4 h-4" />New item</button>
+      )}
+    </div>
+  );
+};
+
+// Units in the store without a serial number can't be picked; this adds
+// theirs without leaving the form.
+const QuickSerials = ({ itemId, blank, onDone }) => {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const save = async () => {
+    const serials = enteredSerials(values);
+    if (!serials.length) return setError('Type at least one serial number');
+    setBusy(true);
+    setError('');
+    try { await addStockSerials(itemId, serials); setValues([]); setOpen(false); onDone(); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="rounded-lg border border-[#FEDF89] bg-[#FFFCF5] px-3 py-2 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-[#93370D]"><b>{blank} unit{blank === 1 ? '' : 's'}</b> in the store {blank === 1 ? 'has' : 'have'} no serial number yet, so {blank === 1 ? 'it' : 'they'} can't be picked.</p>
+        {!open && <button type="button" onClick={() => setOpen(true)} className="text-[11px] font-bold text-[#004898] hover:underline">Add serial numbers</button>}
+      </div>
       {open && (
-        <div className="absolute z-10 left-0 right-0 mt-1 max-h-64 overflow-y-auto rounded-xl border border-[#E4E7EC] bg-white shadow-lg divide-y divide-[#F2F4F7]">
-          {rows.length === 0 ? <p className="px-3 py-3 text-xs text-[#98A2B3]">{emptyText}</p> : rows.map((it) => {
-            const avail = from ? it[AVAILABLE[from]] : null;
-            const used = exclude.has(it.id);
-            return (
-              <button key={it.id} type="button" disabled={used || (from && avail === 0)} onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { onPick(it); setQ(''); setOpen(false); }}
-                className="w-full text-left px-3 py-2 hover:bg-[#EFF5FC] disabled:opacity-40 disabled:hover:bg-white flex items-center justify-between gap-3">
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-[#172033] truncate">{it.brand_name} · {it.model_no}</span>
-                  <span className="block text-[11px] text-[#667085] truncate">{it.name}{it.serialised ? ' · serial-tracked' : ''}</span>
-                </span>
-                <span className="text-[11px] font-semibold text-[#475467] shrink-0">{used ? 'Added' : from ? `${formatQty(avail)} ${STATE_WORD[from]}` : `${formatQty(it.qty_store)} in store`}</span>
-              </button>
-            );
-          })}
-        </div>
+        <>
+          <SerialInputs count={blank} values={values} onChange={(v) => { setValues(v); setError(''); }} laterHint={false} />
+          {error && <p className="text-[11px] font-semibold text-[#B42318]">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setOpen(false)} className="btn btn-secondary text-xs">Cancel</button>
+            <button type="button" onClick={save} disabled={busy} className="btn btn-primary text-xs disabled:opacity-60">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}Save</button>
+          </div>
+        </>
       )}
     </div>
   );
 };
 
 // Serial chips for units that already exist (pick which ones move).
-const SerialPicker = ({ itemId, from, selected, onChange }) => {
-  const [serials, setSerials] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    fetchStockItem(itemId).then((d) => { if (alive) setSerials(d.serials.filter((s) => s.state === from).map((s) => s.serial)); }).catch(() => setSerials([]));
-    return () => { alive = false; };
+const SerialPicker = ({ itemId, from, selected, onChange, optional }) => {
+  const [data, setData] = useState(null);
+  const load = useCallback(() => {
+    fetchStockItem(itemId).then((d) => setData({ serials: d.serials.filter((s) => s.state === from).map((s) => s.serial), blank: from === 'store' ? d.item.no_serial : 0 }))
+      .catch(() => setData({ serials: [], blank: 0 }));
   }, [itemId, from]);
-  if (!serials) return <p className="text-[11px] text-[#98A2B3]">Loading serial numbers…</p>;
-  if (!serials.length) return <p className="text-[11px] text-[#B42318]">No units {STATE_WORD[from]}.</p>;
+  useEffect(() => { load(); }, [load]);
+  if (!data) return <p className="text-[11px] text-[#98A2B3]">Loading serial numbers…</p>;
   const set = new Set(selected);
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {serials.map((s) => (
-        <button key={s} type="button" onClick={() => onChange(set.has(s) ? selected.filter((x) => x !== s) : [...selected, s])}
-          className={`font-mono text-[11px] px-2 py-1 rounded-md border ${set.has(s) ? 'bg-[#004898] text-white border-[#004898]' : 'bg-white text-[#344054] border-[#E4E7EC] hover:border-[#004898]'}`}>
-          {s}
-        </button>
-      ))}
+    <div className="space-y-2">
+      {data.serials.length ? (
+        <div className="flex flex-wrap gap-1.5">
+          {data.serials.map((s) => (
+            <button key={s} type="button" onClick={() => onChange(set.has(s) ? selected.filter((x) => x !== s) : [...selected, s])}
+              className={`font-mono text-[11px] px-2 py-1 rounded-md border ${set.has(s) ? 'bg-[#004898] text-white border-[#004898]' : 'bg-white text-[#344054] border-[#E4E7EC] hover:border-[#004898]'}`}>
+              {s}
+            </button>
+          ))}
+        </div>
+      ) : <p className="text-[11px] text-[#B42318]">{optional && data.blank ? 'No units with a serial number in store.' : `No units with a serial number ${STATE_WORD[from]}.`}</p>}
+      {data.blank > 0 && !optional && <QuickSerials itemId={itemId} blank={data.blank} onDone={load} />}
+      {data.blank > 0 && optional && <p className="text-[11px] text-[#667085]">{data.blank} unit{data.blank === 1 ? '' : 's'} without a serial can be removed without choosing one.</p>}
     </div>
   );
 };
 
-const LineRow = ({ line, from, isNew, withCost, onChange, onRemove }) => {
+const LineRow = ({ line, from, isNew, withCost, blankOut, onChange, onRemove }) => {
   const it = line.item;
   const avail = from ? it[AVAILABLE[from]] : null;
-  const typed = parseSerials(line.serialText);
+  // New units: quantity typed, serials optional (one box per unit).
+  // Leaving: serial-tracked units are picked, and the quantity follows.
+  const pickSerials = it.serialised && !isNew && !blankOut;
+  const qty = pickSerials ? line.serials.length : Number(line.qty) || 0;
   return (
-    <div className="rounded-xl border border-[#E4E7EC] p-3 space-y-2.5 bg-white">
+    <div className={`rounded-xl border p-3 space-y-2.5 bg-white ${it.pending || it.rejected ? 'border-[#FEDF89]' : 'border-[#E4E7EC]'}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-bold text-[#172033] truncate">{it.brand_name} · {it.model_no}</p>
           <p className="text-[11px] text-[#667085] truncate">{it.name}{from ? ` · ${formatQty(avail)} ${STATE_WORD[from]}` : ''}</p>
+          {it.pending && <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-[#B54708]"><Clock className="w-3 h-3" />New item · waiting for approval. This Inward is held until it is decided.</p>}
+          {it.rejected && <p className="mt-1 text-[10px] font-bold text-[#B42318]">This new item was rejected. Remove the line and pick an item from the list.</p>}
         </div>
         <button type="button" onClick={onRemove} className="p-1 rounded text-[#98A2B3] hover:text-[#B42318]" title="Remove line"><X className="w-4 h-4" /></button>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
         <Field label="Qty">
-          {it.serialised
-            ? <div className={`${numInput} bg-[#F8FAFC] font-bold`}>{isNew ? typed.length : line.serials.length}</div>
+          {pickSerials
+            ? <div className={`${numInput} bg-[#F8FAFC] font-bold`}>{qty}</div>
             : <input type="number" min="1" max={avail ?? undefined} value={line.qty} onChange={(e) => onChange({ qty: e.target.value })} className={`${numInput} font-bold`} />}
         </Field>
         {withCost && (
@@ -357,30 +435,49 @@ const LineRow = ({ line, from, isNew, withCost, onChange, onRemove }) => {
             <input type="number" min="0" step="0.01" value={line.unit_cost} onChange={(e) => onChange({ unit_cost: e.target.value })} className={`${numInput} !text-right`} placeholder="Optional" />
           </Field>
         )}
+        {isNew && it.newToStock && (
+          <label className="col-span-2 flex items-center gap-2 text-xs text-[#344054] cursor-pointer pb-2">
+            <input type="checkbox" checked={it.serialised} onChange={(e) => onChange({ item: { ...it, serialised: e.target.checked } })} className="accent-[#004898]" />
+            <span><Hash className="w-3 h-3 inline text-[#98A2B3]" /> Track serial numbers for this item</span>
+          </label>
+        )}
       </div>
-      {it.serialised && (isNew ? (
-        <Field label="Serial numbers *" hint="One per line, or separated by commas. The quantity follows the count.">
-          <textarea rows={Math.min(6, Math.max(2, typed.length + 1))} value={line.serialText} onChange={(e) => onChange({ serialText: e.target.value })}
-            className={`${input} font-mono text-xs`} placeholder={'SN0001\nSN0002'} />
+      {it.serialised && isNew && (
+        <Field label="Serial numbers (optional)">
+          <SerialInputs count={qty} values={line.serialValues} onChange={(serialValues) => onChange({ serialValues })} />
         </Field>
-      ) : (
+      )}
+      {pickSerials && (
         <Field label="Which units? *">
           <SerialPicker itemId={it.id} from={from} selected={line.serials} onChange={(serials) => onChange({ serials })} />
         </Field>
-      ))}
+      )}
+      {it.serialised && blankOut && (
+        <Field label="Which units? (only those with a serial)">
+          <SerialPicker itemId={it.id} from={from} selected={line.serials} onChange={(serials) => onChange({ serials })} optional />
+        </Field>
+      )}
     </div>
   );
 };
 
 let keySeq = 0;
+const newLine = (item, extra = {}) => ({ key: ++keySeq, item, qty: 1, unit_cost: '', serialValues: [], serials: [], ...extra });
 
-export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
+// An Inward on hold, back into the form for changes.
+const linesFromDoc = (doc) => doc.lines.map((l) => newLine({
+  id: l.item_id, quote_item_id: l.quote_item_id, brand_name: l.brand_name, category_name: l.category_name, model_no: l.model_no, name: l.name,
+  serialised: l.serialised, pending: l.catalog_status === 'pending', rejected: l.catalog_status === 'rejected', newToStock: false
+}, { qty: l.qty, unit_cost: l.unit_cost == null ? '' : String(l.unit_cost), serialValues: [...(l.serials || [])] }));
+
+export const StockDocumentDialog = ({ type, editDoc = null, onClose, onSaved, showToast }) => {
   const form = DOC_FORMS[type];
+  const editing = Boolean(editDoc);
   const requestKey = useRef(newRequestKey());
-  const [docDate, setDocDate] = useState(istToday());
-  const [vendorId, setVendorId] = useState('');
-  const [invoiceNo, setInvoiceNo] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState('');
+  const [docDate, setDocDate] = useState(editDoc?.doc_date || istToday());
+  const [vendorId, setVendorId] = useState(editDoc?.vendor_id || '');
+  const [invoiceNo, setInvoiceNo] = useState(editDoc?.vendor_invoice_no || '');
+  const [invoiceDate, setInvoiceDate] = useState(editDoc?.vendor_invoice_date || '');
   const [invoiceTaken, setInvoiceTaken] = useState(null);
   const [customerId, setCustomerId] = useState('');
   const [site, setSite] = useState('');
@@ -391,20 +488,45 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
   const [technicianId, setTechnicianId] = useState('');
   const [direction, setDirection] = useState(-1);
   const [reason, setReason] = useState('');
-  const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState([]);
+  const [notes, setNotes] = useState(editDoc?.notes || '');
+  const [lines, setLines] = useState(() => (editDoc ? linesFromDoc(editDoc) : []));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [newItem, setNewItem] = useState(false);
+  const [requestAccess, setRequestAccess] = useState(null);
 
   const from = type === 'correction' ? (direction === 1 ? null : 'store') : form.from;
   const isNew = from === null;
   const withCost = type === 'inward';
+  const blankOut = type === 'correction' && direction === -1;
+  const fromList = type === 'inward';
 
+  useEffect(() => { if (fromList) fetchItemRequestAccess().then(setRequestAccess).catch(() => {}); }, [fromList]);
   // Changing a correction's direction changes which units are valid.
-  useEffect(() => { setLines([]); }, [direction]);
+  // Compared with the last direction (not "first run"), so a re-run of the
+  // effect (React StrictMode) never wipes the lines of an Inward being edited.
+  const lastDirection = useRef(direction);
+  useEffect(() => {
+    if (lastDirection.current === direction) return;
+    lastDirection.current = direction;
+    setLines([]);
+  }, [direction]);
 
-  const addItem = (item) => setLines((ls) => [...ls, { key: ++keySeq, item, qty: 1, unit_cost: '', serialText: '', serials: [] }]);
-  const exclude = useMemo(() => new Set(lines.map((l) => l.item.id)), [lines]);
+  const addItem = (item) => setLines((ls) => [...ls, newLine(item)]);
+  const exclude = useMemo(() => new Set(lines.map((l) => lineKey(l.item))), [lines]);
+  const pendingLines = lines.filter((l) => l.item.pending).length;
+
+  // "Use this" from the new-item form: the catalog search has the details.
+  const useExisting = async (picked) => {
+    setNewItem(false);
+    try {
+      const rows = await searchCatalog(picked.model_no, 20);
+      const hit = rows.find((r) => r.quote_item_id === picked.quote_item_id);
+      const item = fromCatalog(hit || { ...picked, stock_item_id: null });
+      if (exclude.has(lineKey(item))) return showToast(`${item.brand_name} ${item.model_no} is already on this Inward`, 'info');
+      addItem(item);
+    } catch (err) { showToast(err.message, 'error'); }
+  };
 
   // The same vendor invoice no can't be entered twice (any vendor). Checked
   // as you type; the server checks again on save.
@@ -415,18 +537,20 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
     let alive = true;
     fetchStockDocuments({ type: 'inward', search: invoiceKey, limit: 50 })
       .then(({ rows }) => {
-        const hit = rows.find((d) => d.status !== 'withdrawn' && String(d.vendor_invoice_no || '').trim().toLowerCase() === invoiceKey);
+        const hit = rows.find((d) => d.status !== 'withdrawn' && d.id !== editDoc?.id && String(d.vendor_invoice_no || '').trim().toLowerCase() === invoiceKey);
         if (alive) setInvoiceTaken(hit || null);
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [invoiceKey]);
+  }, [invoiceKey, editDoc]);
 
   const submit = async (e) => {
     e.preventDefault();
     setError('');
     if (!lines.length) return setError('Add at least one item');
     const body = { doc_type: type, request_key: requestKey.current, doc_date: docDate, notes };
+    if (type === 'inward' && !vendorId) return setError('Choose the vendor');
+    if (type === 'inward' && !invoiceNo.trim()) return setError('Enter the vendor invoice no');
     if (type === 'inward' && invoiceTaken) return setError(`Invoice no ${invoiceNo.trim()} is already entered on ${invoiceTaken.doc_no}. Check the number.`);
     if (type === 'inward') Object.assign(body, { vendor_id: vendorId, vendor_invoice_no: invoiceNo, vendor_invoice_date: invoiceDate || null });
     if (type === 'dc') {
@@ -442,14 +566,37 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
     }
     if (['faulty', 'write_off', 'correction', 'repaired'].includes(type)) body.reason = reason;
     if (type === 'correction') body.direction = direction;
-    body.lines = lines.map((l) => {
-      const serials = l.item.serialised ? (isNew ? parseSerials(l.serialText) : l.serials) : [];
-      return { item_id: l.item.id, qty: l.item.serialised ? serials.length : Number(l.qty), unit_cost: withCost ? l.unit_cost : undefined, serials };
-    });
+    const out = [];
+    for (const l of lines) {
+      const it = l.item;
+      if (it.rejected) return setError(`${it.brand_name} ${it.model_no} was rejected. Remove that line first.`);
+      const picked = it.serialised && !isNew && !blankOut;
+      const qty = picked ? l.serials.length : Number(l.qty);
+      if (!Number.isInteger(qty) || qty < 1) return setError(`${it.brand_name} ${it.model_no}: ${picked ? 'choose the units' : 'enter a quantity'}`);
+      let serials = [];
+      if (it.serialised && isNew) {
+        serials = enteredSerials(l.serialValues.slice(0, qty));
+        const seen = new Set();
+        for (const sn of serials) {
+          if (seen.has(sn.toLowerCase())) return setError(`${it.brand_name} ${it.model_no}: serial ${sn} is typed twice`);
+          seen.add(sn.toLowerCase());
+        }
+      } else if (it.serialised) {
+        serials = l.serials;
+        if (blankOut && serials.length > qty) return setError(`${it.brand_name} ${it.model_no}: more units chosen than the quantity`);
+      }
+      out.push({
+        ...(it.id ? { item_id: it.id } : { quote_item_id: it.quote_item_id, serialised: it.serialised }),
+        qty, unit_cost: withCost ? l.unit_cost : undefined, serials
+      });
+    }
+    body.lines = out;
     setBusy(true);
     try {
-      const doc = await createStockDocument(body);
-      showToast(doc.status === 'pending' ? `${doc.doc_no} sent to the Super Admin for approval` : `${doc.doc_no} saved`, 'success');
+      const doc = editing ? await updateHeldInward(editDoc.id, body) : await createStockDocument(body);
+      showToast(doc.status === 'pending' ? `${doc.doc_no} sent to the Super Admin for approval`
+        : doc.status === 'hold' ? `${doc.doc_no} saved on hold: it posts once the new item is approved`
+          : `${doc.doc_no} saved`, 'success');
       onSaved(doc);
     } catch (err) {
       setError(err.message);
@@ -459,21 +606,28 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
   };
 
   return (
-    <Modal title={form.title} icon={form.icon} onClose={onClose} busy={busy} wide>
+    <Modal title={editing ? `Edit ${editDoc.doc_no} (on hold)` : form.title} icon={form.icon} onClose={onClose} busy={busy} wide>
       <form onSubmit={submit} className="p-6 space-y-5 overflow-y-auto">
+        {editing && editDoc.hold_note && (
+          <p className="flex items-start gap-2 text-xs text-[#B42318] bg-[#FEF3F2] border border-[#FECDCA] rounded-lg px-3 py-2"><AlertTriangle className="w-4 h-4 shrink-0" />{editDoc.hold_note}</p>
+        )}
         {type === 'inward' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="sm:col-span-2"><Field label="Vendor *"><VendorField value={vendorId} onChange={setVendorId} /></Field></div>
-            <Field label="Vendor invoice no *">
-              <input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} aria-invalid={Boolean(invoiceTaken)}
-                className={`${input} font-mono ${invoiceTaken ? '!border-[#F04438] focus:!ring-[#F04438]/10' : ''}`} placeholder="RIL/BLR/88213" />
-              {invoiceTaken && (
-                <p className="text-[11px] font-semibold text-[#D92D20] mt-1 flex items-start gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />Already entered on {invoiceTaken.doc_no}{invoiceTaken.vendor_name ? ` (${invoiceTaken.vendor_name})` : ''}
-                </p>
-              )}
-            </Field>
-            <Field label="Invoice date"><input type="date" value={invoiceDate} max={istToday()} onChange={(e) => setInvoiceDate(e.target.value)} className={input} /></Field>
+          <div className="rounded-xl border border-[#E4E7EC] bg-[#F8FAFC] p-4 space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Vendor & invoice</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="sm:col-span-2"><Field label="Vendor *"><VendorField value={vendorId} onChange={setVendorId} /></Field></div>
+              <Field label="Vendor invoice no *">
+                <input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} aria-invalid={Boolean(invoiceTaken)}
+                  className={`${input} font-mono ${invoiceTaken ? '!border-[#F04438] focus:!ring-[#F04438]/10' : ''}`} placeholder="RIL/BLR/88213" />
+                {invoiceTaken && (
+                  <p className="text-[11px] font-semibold text-[#D92D20] mt-1 flex items-start gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />Already entered on {invoiceTaken.doc_no}{invoiceTaken.vendor_name ? ` (${invoiceTaken.vendor_name})` : ''}
+                  </p>
+                )}
+              </Field>
+              <Field label="Invoice date"><input type="date" value={invoiceDate} max={istToday()} onChange={(e) => setInvoiceDate(e.target.value)} className={input} /></Field>
+            </div>
+            <Field label="Notes"><input value={notes} onChange={(e) => setNotes(e.target.value)} className={input} placeholder="Optional" /></Field>
           </div>
         )}
         {type === 'dc' && (
@@ -521,26 +675,44 @@ export const StockDocumentDialog = ({ type, onClose, onSaved, showToast }) => {
             <p className="text-[11px] text-[#98A2B3]">{lines.length} line{lines.length === 1 ? '' : 's'}</p>
           </div>
           {lines.map((l) => (
-            <LineRow key={l.key} line={l} from={from} isNew={isNew} withCost={withCost}
+            <LineRow key={l.key} line={l} from={from} isNew={isNew} withCost={withCost} blankOut={blankOut}
               onChange={(patch) => setLines((ls) => ls.map((x) => (x.key === l.key ? { ...x, ...patch } : x)))}
               onRemove={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} />
           ))}
-          <ItemSearch from={from} onPick={addItem} exclude={exclude} />
+          <ItemSearch from={from} catalog={fromList} onPick={addItem} exclude={exclude}
+            onNewItem={fromList && requestAccess?.canRequest ? () => setNewItem(true) : null} />
+          {pendingLines > 0 && (
+            <p className="flex items-start gap-2 text-[11px] text-[#93370D] bg-[#FFFAEB] border border-[#FEDF89] rounded-lg px-3 py-2">
+              <Clock className="w-3.5 h-3.5 shrink-0 mt-px" />This Inward has a new item waiting for approval, so it is saved <b>on hold</b>: nothing is added to stock until the Quotations team or the Super Admin decides. It then posts by itself.
+            </p>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_200px] gap-3">
-          <Field label="Notes"><input value={notes} onChange={(e) => setNotes(e.target.value)} className={input} placeholder="Optional" /></Field>
-          <Field label="Date"><input type="date" value={docDate} max={istToday()} onChange={(e) => setDocDate(e.target.value)} className={input} /></Field>
+        <div className={`grid grid-cols-1 gap-3 ${type === 'inward' ? 'sm:grid-cols-[200px]' : 'sm:grid-cols-[1fr_200px]'}`}>
+          {type !== 'inward' && <Field label="Notes"><input value={notes} onChange={(e) => setNotes(e.target.value)} className={input} placeholder="Optional" /></Field>}
+          <Field label="Date"><input type="date" value={docDate} max={istToday()} disabled={editing} onChange={(e) => setDocDate(e.target.value)} className={`${input} disabled:bg-[#F8FAFC]`} /></Field>
         </div>
 
         {error && <p className="text-xs font-semibold text-[#DC2626] flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />{error}</p>}
         <div className="pt-3 border-t border-[#E4E7EC] flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={busy} className="btn btn-secondary">Cancel</button>
           <button type="submit" disabled={busy} className="btn btn-primary disabled:opacity-70">
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}{busy ? 'Saving…' : form.action}
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+            {busy ? 'Saving…' : editing ? 'Save changes' : pendingLines ? 'Save on hold' : form.action}
           </button>
         </div>
       </form>
+      {newItem && (
+        <ItemRequestForm mode="request" direct={Boolean(requestAccess?.direct)} onClose={() => setNewItem(false)} showToast={showToast}
+          onUseExisting={useExisting}
+          onSaved={(res, info) => {
+            setNewItem(false);
+            addItem({
+              id: res.stock_item_id, quote_item_id: res.quote_item_id || null, ...info,
+              pending: !res.direct, newToStock: false, qty_store: 0, qty_faulty: 0
+            });
+          }} />
+      )}
     </Modal>
   );
 };

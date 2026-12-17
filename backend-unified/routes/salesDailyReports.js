@@ -16,9 +16,10 @@ function sendError(res, error) {
 
 // ---- Sales employee ----
 
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD (both optional, inclusive).
 router.get('/mine', requireSales, async (req, res) => {
   try {
-    res.json({ success: true, data: await reportService.listForSales(req.user.userId) });
+    res.json({ success: true, data: await reportService.listForSales(req.user.userId, req.query) });
   } catch (error) {
     sendError(res, error);
   }
@@ -48,7 +49,7 @@ router.put('/mine/:id', requireSales, validateUUID, async (req, res) => {
 
 router.get('/view-as/:id', requireSuperAdmin, validateUUID, async (req, res) => {
   try {
-    res.json({ success: true, data: await reportService.listForSales(req.params.id) });
+    res.json({ success: true, data: await reportService.listForSales(req.params.id, req.query) });
   } catch (error) {
     sendError(res, error);
   }

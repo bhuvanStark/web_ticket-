@@ -2,9 +2,11 @@
 // Sales employee's My Leads page), so both lists share one layout:
 //   ViewTabs   — which list you're looking at (All / Unassigned / …)
 //   SearchField, ToggleChip, FilterDivider — the filter row underneath
+//   DateRangeFilter — From / To dates with quick ranges (My Leads, Daily Report)
 // Purely presentational; callers own all filter state.
 import React from 'react';
-import { Search, X } from 'lucide-react';
+import { Search, X, CalendarDays } from 'lucide-react';
+import { todayKey, quickRanges } from './leadPipeline';
 
 // Underlined tabs across the top of the list panel. Swipeable on phones.
 // tabs: [{ id, label, icon?, count?, countTone? }]; countTone colors a
@@ -82,3 +84,38 @@ export const FilterDivider = () => <span className="hidden lg:block h-6 w-px bg-
 export const ListPanel = ({ children, className = '' }) => (
   <div className={`rounded-xl border border-[#E4E7EC] bg-white shadow-xs ${className}`}>{children}</div>
 );
+
+// From / To date filter (YYYY-MM-DD, both inclusive) with quick ranges.
+// Picking just one date shows that single day (the other end follows it);
+// pick the other end to widen it into a range. `value` = { from, to }.
+const dateInput = 'min-w-0 w-[8.5rem] text-xs border border-[#E4E7EC] rounded-lg px-2 py-1.5 bg-white text-[#172033] outline-none focus:border-[#004898] max-sm:text-base max-sm:w-full';
+export const DateRangeFilter = ({ value, onChange, label = 'Date' }) => {
+  const { from, to } = value;
+  const today = todayKey();
+  const setFrom = (next) => onChange({ from: next, to: next && (!to || to < next) ? next : to });
+  const setTo = (next) => onChange({ from: next && (!from || from > next) ? next : from, to: next });
+  const active = Boolean(from || to);
+  return (
+    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+      <div className="grid grid-cols-[auto_1fr_auto_1fr] sm:flex items-center gap-1.5 text-[11px] font-bold text-[#667085]">
+        <CalendarDays className="w-3.5 h-3.5 text-[#98A2B3]" aria-hidden="true" />
+        <input type="date" value={from} max={to || today} onChange={(e) => setFrom(e.target.value)} className={dateInput} aria-label={`${label} from`} />
+        <span>to</span>
+        <input type="date" value={to} min={from || undefined} max={today} onChange={(e) => setTo(e.target.value)} className={dateInput} aria-label={`${label} to`} />
+      </div>
+      <div className="sales-scroll-x flex items-center gap-1.5 overflow-x-auto">
+        {quickRanges().map(([name, start, end]) => (
+          <button key={name} type="button" onClick={() => onChange({ from: start, to: end })} aria-pressed={from === start && to === end}
+            className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full border text-[11px] font-bold transition-colors ${from === start && to === end ? 'bg-[#004898] border-[#004898] text-white' : 'bg-white border-[#E4E7EC] text-[#475467] hover:border-[#B3D1F2] hover:text-[#004898]'}`}>
+            {name}
+          </button>
+        ))}
+        {active && (
+          <button type="button" onClick={() => onChange({ from: '', to: '' })} className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-[#667085] hover:text-[#172033]">
+            <X className="w-3 h-3" /> All dates
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

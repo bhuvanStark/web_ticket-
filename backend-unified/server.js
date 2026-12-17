@@ -43,6 +43,8 @@ import techReportsRouter from './routes/techReports.js';
 import quotesRouter from './routes/quotes.js';
 import tallyRouter from './routes/tally.js';
 import stockRouter from './routes/stock.js';
+// Shared item list: new-item requests from Stock (migration 061).
+import itemRequestsRouter from './routes/itemRequests.js';
 // Broadcasts — admin announcement popups for employees.
 import broadcastsRouter from './routes/broadcasts.js';
 import adminBroadcastsRouter from './routes/adminBroadcasts.js';
@@ -159,6 +161,7 @@ app.use('/api/sales-daily-reports', salesDailyReportsRouter);
 app.use('/api/quotes', quotesRouter);
 app.use('/api/tally', tallyRouter);
 app.use('/api/stock', stockRouter);
+app.use('/api/item-requests', itemRequestsRouter);
 app.use('/api/broadcasts', broadcastsRouter);
 
 // ============================================

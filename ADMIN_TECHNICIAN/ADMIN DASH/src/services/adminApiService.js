@@ -472,14 +472,11 @@ export async function createTechnicianInApi(techData) {
     });
 
     if (!res.ok) {
-      let message = 'Failed to create technician';
-      try {
-        const body = await res.json();
-        message = body.error || body.message || message;
-      } catch {
-        // response was not JSON; keep the default message
-      }
-      throw new Error(message);
+      const body = await res.json().catch(() => null);
+      const error = new Error(body?.error || body?.message || 'Failed to create technician');
+      // The email belongs to a removed technician: the form offers Rehire.
+      if (body?.code === 'REMOVED_EMPLOYEE') error.removed = body.data;
+      throw error;
     }
 
     return res.json();

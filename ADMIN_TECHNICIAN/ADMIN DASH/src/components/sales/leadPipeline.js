@@ -107,6 +107,31 @@ export function assignBlockReason(lead) {
 // India calendar date 'YYYY-MM-DD' (follow-up dates are India dates).
 export const todayKey = (now = Date.now()) => new Date(now + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
+// "12 Dec 2026", or "1 – 15 Dec 2026" style text for a { from, to } range.
+export const describeRange = ({ from, to }) => {
+  const fmt = (key) => new Date(`${key}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  if (from && to) return from === to ? fmt(from) : `${fmt(from)} – ${fmt(to)}`;
+  if (from) return `from ${fmt(from)}`;
+  if (to) return `up to ${fmt(to)}`;
+  return '';
+};
+
+// Quick date ranges on India-time date keys, as [label, from, to]; weeks
+// start Monday, like Analytics. Shared by every Sales date filter.
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const quickRanges = () => {
+  const today = todayKey();
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  const monday = new Date(Date.parse(`${today}T00:00:00Z`) - ((weekday + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
+  const yesterday = todayKey(Date.now() - DAY_MS);
+  return [
+    ['Today', today, today],
+    ['Yesterday', yesterday, yesterday],
+    ['This week', monday, today],
+    ['This month', `${today.slice(0, 8)}01`, today]
+  ];
+};
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 // Next follow-up chip: { label, due } where due = today or earlier.
 export function followUpInfo(lead) {

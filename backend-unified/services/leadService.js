@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { supabase } from '../config/supabaseClient.js';
 import { query, withTransaction } from '../config/database.js';
-import { indiaDateKey, isValidDateKey, addDaysToDateKey } from '../utils/indiaTime.js';
+import { indiaDateKey, isValidDateKey, addDaysToDateKey, parseDateRange } from '../utils/indiaTime.js';
 
 // ============================================
 // REALTIME (Phase 7) — in-process pub/sub. No new dependency: routes/
@@ -508,9 +508,12 @@ export async function listLeads({ status, assignedTo, unassignedOnly, overdueOnl
 // stages), 'closed' (Won/Lost/Dead), 'due' (active
 // with a follow-up due today or earlier) or 'all'. `status` narrows to one
 // stage; `q` searches. Unassigned leads are only visible to Admin.
+// `from` / `to` (optional, YYYY-MM-DD, inclusive): the India date the lead
+// was added, on top of everything else.
 export const MINE_SCOPES = ['active', 'closed', 'due', 'all'];
-export async function listMine(salesId, { scope = 'active', status, q, limit = 50, offset = 0 } = {}) {
+export async function listMine(salesId, { scope = 'active', status, q, from, to, limit = 50, offset = 0 } = {}) {
   if (!MINE_SCOPES.includes(scope)) throw Object.assign(new Error(`scope must be one of: ${MINE_SCOPES.join(', ')}`), { status: 400 });
+  const range = parseDateRange(from, to);
   const params = [salesId];
   const conditions = ['l.assigned_to = $1'];
   if (scope === 'active' || scope === 'due') conditions.push(`l.status IN ${OPEN_STATUSES_SQL}`);
@@ -523,6 +526,11 @@ export async function listMine(salesId, { scope = 'active', status, q, limit = 5
   }
   const search = searchCondition(q, params);
   if (search) conditions.push(search);
+  for (const [value, op] of [[range.from, '>='], [range.to, '<=']]) {
+    if (!value) continue;
+    params.push(value);
+    conditions.push(`(l.created_at AT TIME ZONE 'Asia/Kolkata')::date ${op} $${params.length}::date`);
+  }
   return selectLeads(conditions, params, { limit, offset });
 }
 

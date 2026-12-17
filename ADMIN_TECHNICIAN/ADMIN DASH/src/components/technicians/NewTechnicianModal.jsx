@@ -4,6 +4,8 @@ import { useApp } from '../../context/AppContext';
 import unifiedClient from '../../api/unifiedClient';
 import { validateForm, required, email as emailRule, phone as phoneRule, minLength } from '../../utils/validation';
 import { EMPLOYEE_LOCATIONS as LOCATIONS } from '../../utils/employeeLocations';
+import { RehireNotice } from '../common/RehireNotice';
+import { formatIndiaDay } from '../../utils/dateKey';
 
 const FieldError = ({ children }) =>
   children ? <p className="mt-1 text-[11px] font-semibold text-[#DC2626]">{children}</p> : null;
@@ -19,6 +21,7 @@ export function NewTechnicianModal() {
     technicianModalMode,
     selectedTech,
     createTechnician,
+    rehireTechnician,
     updateTechnician,
     showToast
   } = useApp();
@@ -35,6 +38,8 @@ export function NewTechnicianModal() {
   const [touched, setTouched] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  // { id, full_name, removed_at } when the typed email is a removed technician's.
+  const [rehire, setRehire] = useState(null);
 
   // Reset the form whenever the modal (re)opens. Edit mode fetches the
   // technician's current row straight from the DB (GET /admin/technicians/:id)
@@ -44,6 +49,7 @@ export function NewTechnicianModal() {
     if (!isTechnicianModalOpen) return;
     setErrors({});
     setTouched({});
+    setRehire(null);
 
     if (isEdit) {
       setIsLoadingDetail(true);
@@ -92,31 +98,48 @@ export function NewTechnicianModal() {
       errFor(n) ? 'border-[#DC2626] focus:border-[#DC2626]' : 'border-[#E4E7EC] focus:border-[#004898]'
     }`;
 
-  const handleSave = async (e) => {
-    if (e) e.preventDefault();
+  const checkForm = () => {
     const found = validateForm(values(), rules);
     setErrors(found);
     setTouched({ fullName: true, email: true, phone: true });
     if (Object.keys(found).length > 0) {
       showToast('Please fix the highlighted fields.', 'error');
-      return;
+      return false;
     }
+    return true;
+  };
 
-    const payload = {
-      full_name: fullName.trim(),
-      email: email.trim(),
-      phone: phone.trim(),
-      role_title: roleTitle.trim() || null,
-      specialization: specialization.trim() || null,
-      location: location || null,
-    };
+  const payloadOf = () => ({
+    full_name: fullName.trim(),
+    email: email.trim(),
+    phone: phone.trim(),
+    role_title: roleTitle.trim() || null,
+    specialization: specialization.trim() || null,
+    location: location || null,
+  });
+
+  const handleSave = async (e) => {
+    if (e) e.preventDefault();
+    if (!checkForm()) return;
+    const payload = payloadOf();
 
     setIsSubmitting(true);
     const ok = isEdit
       ? await updateTechnician(selectedTech.id, payload)
       : await createTechnician(payload);
     setIsSubmitting(false);
-    if (ok) setIsTechnicianModalOpen(false);
+    if (ok?.rehire) setRehire(ok.rehire);
+    else if (ok) setIsTechnicianModalOpen(false);
+  };
+
+  const handleRehire = async () => {
+    if (!checkForm()) return;
+    setIsSubmitting(true);
+    const done = await rehireTechnician(rehire.id, payloadOf());
+    setIsSubmitting(false);
+    if (!done) return;
+    showToast(`${done.full_name} re-added (was removed on ${formatIndiaDay(done.previously_removed_at)}).`, 'success');
+    setIsTechnicianModalOpen(false);
   };
 
   return (
@@ -173,7 +196,7 @@ export function NewTechnicianModal() {
               <label className="form-label">Email *</label>
               <input
                 type="email" value={email}
-                onChange={(e) => { setEmail(e.target.value); if (touched.email) markTouched('email'); }}
+                onChange={(e) => { setEmail(e.target.value); setRehire(null); if (touched.email) markTouched('email'); }}
                 onBlur={() => markTouched('email')}
                 placeholder="name@company.com"
                 className={inputCls('email')}
@@ -218,9 +241,13 @@ export function NewTechnicianModal() {
             </>
           )}
 
+          {rehire && (
+            <RehireNotice removed={rehire} busy={isSubmitting} onRehire={handleRehire} onCancel={() => setRehire(null)} />
+          )}
+
           <div className="pt-3 border-t border-[#E4E7EC] flex items-center justify-end gap-3">
             <button type="button" onClick={() => setIsTechnicianModalOpen(false)} disabled={isSubmitting} className="btn btn-secondary">Cancel</button>
-            <button type="submit" disabled={isSubmitting || isLoadingDetail} className="btn btn-primary disabled:opacity-70">
+            <button type="submit" disabled={isSubmitting || isLoadingDetail || Boolean(rehire)} className="btn btn-primary disabled:opacity-70">
               <CheckCircle className="w-4 h-4" />
               <span>{isSubmitting ? 'Saving…' : isEdit ? 'Save Changes' : 'Onboard Technician'}</span>
             </button>
